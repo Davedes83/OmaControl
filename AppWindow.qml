@@ -30,6 +30,10 @@ PanelWindow {
   property bool open: false
   property bool compact: false
   property string layerNamespace: "omarchy-omacontrol-app"
+  // Bar context property (injected by BarWidget after load). Needed because
+  // PanelWindow loaded via Loader doesn't reliably inherit the shell's bar
+  // context in Qt 6.12 / Omarchy 4.5+.
+  property var bar: null
 
   visible: open
   anchors { top: true; bottom: true; left: true; right: true }
@@ -40,7 +44,7 @@ PanelWindow {
   WlrLayershell.keyboardFocus: root.open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
   // ---- Theme (follows the running Omarchy theme automatically) ----
-  readonly property string contentFontFamily: bar ? bar.fontFamily : Style.font.family
+  readonly property string contentFontFamily: root.bar ? root.bar.fontFamily : Style.font.family
   readonly property color fg: Commons.Color.foreground
   readonly property color bg: Commons.Color.background
   readonly property color accent: Commons.Color.accent

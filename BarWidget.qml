@@ -42,6 +42,10 @@ BarWidget {
 
   readonly property bool bellActive: root.barShowBell && root.unreadCount > 0
 
+  // Bar foreground with fallback for when bar isn't ready yet
+  readonly property color barFg: root.bar ? root.bar.foreground : Commons.Color.foreground
+  readonly property string barFontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+
   readonly property bool ready: lastData !== null
   readonly property real cpuPct: ready ? lastData.cpu_pct : 0
   readonly property int cpuTemp: ready ? lastData.cpu_temp : 0
@@ -153,6 +157,9 @@ BarWidget {
     visible: false
     onStatusChanged: {
       if (status === Loader.Error) console.log("OMC APP LOAD ERROR: " + (typeof errorString === "function" ? errorString() : "?"))
+    }
+    onLoaded: {
+      if (item) item.bar = root.bar
     }
   }
 
@@ -482,7 +489,7 @@ BarWidget {
         Rectangle {
           anchors.fill: parent
           radius: 12
-          color: itemHover.containsMouse ? Qt.darker(root.bar.foreground, 1.3) : "transparent"
+          color: itemHover.containsMouse ? Qt.darker(root.barFg, 1.3) : "transparent"
           opacity: itemHover.containsMouse ? 0.3 : 0
         }
 
@@ -493,16 +500,16 @@ BarWidget {
 
           Text {
             text: item.glyph
-            color: root.bar.foreground
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
+            color: root.barFg
+            font.family: root.barFontFamily
             font.pixelSize: Style.font.caption
             width: Style.space(16)
             anchors.verticalCenter: parent.verticalCenter
           }
           Text {
             text: item.label
-            color: root.bar.foreground
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
+            color: root.barFg
+            font.family: root.barFontFamily
             font.pixelSize: Style.font.bodySmall
             anchors.verticalCenter: parent.verticalCenter
           }
@@ -522,8 +529,8 @@ BarWidget {
 
       Text {
         text: "OmaControl"
-        color: Qt.darker(root.bar.foreground, 1.4)
-        font.family: root.bar ? root.bar.fontFamily : Style.font.family
+        color: Qt.darker(root.barFg, 1.4)
+        font.family: root.barFontFamily
         font.pixelSize: Style.font.caption
         font.bold: true
         font.letterSpacing: 1
