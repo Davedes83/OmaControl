@@ -1,6 +1,10 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+// Unqualified import keeps Style/Border/Util available by name; the aliased
+// import is required for Commons.Color.* because QtQuick's Color value type
+// shadows the bare Color identifier on Qt 6.12 / Omarchy 4.5+.
+import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
@@ -19,6 +23,9 @@ BarWidget {
   property bool barShowBell: true
   property int unreadCount: 0
   property string bellColorToken: "dim"
+  // Right-click menu state. Bound to the PopupCard so the menu has a single
+  // source of truth (the stock shell widgets do the same).
+  property bool menuOpen: false
 
   // Matches the "ok" semantic green used by AppWindow's trust chips / event
   // roles: #3FB950 blended 22% toward the live accent so the bar bell and the
@@ -182,6 +189,11 @@ BarWidget {
     function show(): void { root.open() }
     function hide(): void { root.close() }
     function toggle(): void { root.toggle() }
+    // Open (or close) the bar context menu. Same path as right-clicking the
+    // widget, exposed so a keybinding or script can reach it.
+    function menu(): void { root.menuOpen = !root.menuOpen }
+    function openMenu(): void { root.menuOpen = true }
+    function closeMenu(): void { root.menuOpen = false }
     function openTab(tab: int): void { root.openTab(tab !== null ? Number(tab) : 0) }
     function setBarStats(stats: string): void {
       if (stats !== null) root.setBarStats(String(stats).split(",").map(function(s) { return s.trim() }).filter(function(s) { return s }))
@@ -197,6 +209,7 @@ BarWidget {
         alert: root.alert,
         appWindow: appLoader.item ? appLoader.item.open === true : false,
         activeTab: appLoader.item ? appLoader.item.activeTab : 0,
+        menu: root.menuOpen,
         barStats: root.barStats || [],
         barStatMode: root.barStatMode || "name"
       })
@@ -421,11 +434,10 @@ BarWidget {
   }
 
   visible: ready
-  // Support vertical bars: on a vertical bar the widget's width is the bar
-  // thickness (barSize) and height is content-driven; on horizontal bars the
-  // button's implicit size is used.
+  // Vertical bars are only barSize wide, and the widget's height follows its
+  // content; on a horizontal bar the button decides both sizes.
   implicitWidth: root.vertical ? root.barSize : button.implicitWidth
-  implicitHeight: root.vertical ? button.implicitHeight : button.implicitHeight
+  implicitHeight: button.implicitHeight
 
   WidgetButton {
     id: button
@@ -452,7 +464,7 @@ BarWidget {
     onPressed: function(b) {
       if (b === Qt.LeftButton) root.toggle()
       else if (b === Qt.MiddleButton) root.refresh()
-      else if (b === Qt.RightButton) contextMenu.open = true
+      else if (b === Qt.RightButton) root.menuOpen = !root.menuOpen
     }
   }
 
@@ -462,10 +474,12 @@ BarWidget {
     id: contextMenu
     anchorItem: button
     bar: root.bar
+    owner: root
+    open: root.menuOpen
     triggerMode: "click"
     contentWidth: Style.space(210)
 
-    function dismiss() { contextMenu.open = false }
+    function dismiss() { root.menuOpen = false }
 
     // contentHeight sizes the whole popup window; the card's padding + border
     // (verticalContentInset) is drawn on top, so it must be added back or the

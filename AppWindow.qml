@@ -3,6 +3,10 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
+// Unqualified import keeps Style/Border/Util available by name; the aliased
+// import is required for Commons.Color.* because QtQuick's Color value type
+// shadows the bare Color identifier on Qt 6.12 / Omarchy 4.5+.
+import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model

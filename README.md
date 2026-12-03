@@ -65,6 +65,14 @@ Verify: `systemctl --user status omcontrol-collect` and `omcontrol status`.
 - **Middle-click** — refresh sample
 - **Right-click** — context menu (jump to tab, enforce rules, kill top process)
 
+The same actions are reachable over IPC, so they can be bound to a key:
+
+```bash
+omarchy-shell davedes.omcontrol toggle   # app window
+omarchy-shell davedes.omcontrol menu     # context menu
+omarchy-shell davedes.omcontrol refresh  # new sample
+```
+
 Also ships a CLI — `omcontrol status [--json]`, `omcontrol top [--history 30m] [--sort peak|cpu|mem|combined] [--json|--csv]`, `omcontrol history [--metric cpu] [--seconds 300] [--json|--csv]`, `omcontrol app kill <name>`, `omcontrol prune [--metrics|--procs|--events]`, `omcontrol vacuum`, and `omcontrol alert-prefs ...` — run `omcontrol --help` for the full list.
 
 ## Remove
