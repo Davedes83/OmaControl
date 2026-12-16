@@ -121,4 +121,6 @@ esc() {
 }
 FINAL=$(esc "$FINAL")
 
-echo "{\"name\":\"$(esc "$NAME")\",\"description\":\"$FINAL\",\"package\":\"$(esc "$PKG")\"}"
+# printf, not echo: dash's builtin echo interprets backslash escapes and
+# would undo the doubling above (\\ -> \), corrupting the JSON again.
+printf '%s\n' "{\"name\":\"$(esc "$NAME")\",\"description\":\"$FINAL\",\"package\":\"$(esc "$PKG")\"}"
