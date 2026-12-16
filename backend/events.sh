@@ -37,7 +37,12 @@ elif [ "$ACTION" = "read-all" ]; then
   date +%s >"$DATA_DIR/events_lastread_ts" 2>/dev/null
   echo ok
 elif [ "$ACTION" = "clear" ]; then
-  sqlite3 -cmd ".timeout 3000" "$DB" "DELETE FROM events; DELETE FROM privacy_events;" 2>/dev/null
+  sqlite3 -cmd ".timeout 3000" "$DB" "DELETE FROM events;" 2>/dev/null
+  # privacy_events may not exist yet on a fresh database (created lazily by
+  # privacy.sh / bootstrap_tables); only delete when it exists.
+  if [ "$(sqlite3 -cmd ".timeout 3000" "$DB" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='privacy_events';" 2>/dev/null)" != "0" ]; then
+    sqlite3 -cmd ".timeout 3000" "$DB" "DELETE FROM privacy_events;" 2>/dev/null
+  fi
   date +%s >"$DATA_DIR/events_lastread_ts" 2>/dev/null
   echo ok
 else

@@ -49,6 +49,7 @@ jobs:
           tests/schema-tests.sh tests/collector-tests.sh tests/prefs-tests.sh
           tests/alert-prefs-tests.sh
           tests/enforce-tests.sh tests/gpu-tests.sh tests/run-tests.sh
+          tests/regression-tests.sh
 
       # omcontrol is authored as a bash-only CLI (#!/usr/bin/bash).
       - name: shellcheck (bash CLI)
@@ -70,6 +71,7 @@ jobs:
           tests/schema-tests.sh tests/collector-tests.sh tests/prefs-tests.sh
           tests/alert-prefs-tests.sh
           tests/enforce-tests.sh tests/gpu-tests.sh tests/run-tests.sh
+          tests/regression-tests.sh
 
       - name: Python compileall
         run: python3 -m compileall -q backend && python3 -m py_compile backend/process-detail.sh tests/check-brackets.py

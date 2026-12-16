@@ -44,6 +44,12 @@ unmask_unit() {
   systemctl --user restart "$1" >/dev/null 2>&1
 }
 
+# Escape a value for embedding inside a JSON double-quoted string: backslash
+# then quote doubling, control chars stripped (same helper as collect.sh).
+esc() {
+  printf '%s' "$1" | tr -d '\000-\037\177' | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
 if [ ! -f "$RULES_FILE" ]; then
   echo '{"killed":[],"errors":[]}'
   exit 0
@@ -105,9 +111,9 @@ grep -v '^$' "$TMP" | sed 's/\r$//' | while IFS='|' read -r kind action pattern;
         mask_unit "$pattern"
         echo "$pattern" >>"$CUR_MASKED"
       fi
-      printf '%s\n' "{\"unit\":\"$pattern\",\"masked\":\"yes\",\"state\":\"$STATE\"}" >>"$KFILE"
+      printf '%s\n' "{\"unit\":\"$(esc "$pattern")\",\"masked\":\"yes\",\"state\":\"$(esc "$STATE")\"}" >>"$KFILE"
     else
-      printf '%s\n' "{\"unit\":\"$pattern\",\"error\":\"invalid unit name\"}" >>"$EFILE"
+      printf '%s\n' "{\"unit\":\"$(esc "$pattern")\",\"error\":\"invalid unit name\"}" >>"$EFILE"
     fi
     continue
   fi
@@ -148,7 +154,7 @@ if [ -z "$DRY_RUN" ] && [ -s "$PFILE" ]; then
     [ -d "/proc/$pid" ] || continue
     kill -KILL "$pid" 2>/dev/null
     log_block "$pid" "$name" "$pat"
-    printf '%s\n' "{\"pid\":$pid,\"name\":\"$name\",\"pattern\":\"$pat\"}" >>"$KFILE"
+    printf '%s\n' "{\"pid\":$pid,\"name\":\"$(esc "$name")\",\"pattern\":\"$(esc "$pat")\"}" >>"$KFILE"
   done <"$PFILE"
 fi
 
@@ -162,7 +168,7 @@ if [ -z "$DRY_RUN" ] && [ -f "$MSVC_LIST" ]; then
       [ -z "$unit" ] && continue
       if valid_unit "$unit"; then
         unmask_unit "$unit"
-        printf '%s\n' "{\"unit\":\"$unit\",\"masked\":\"no\"}" >>"$KFILE"
+        printf '%s\n' "{\"unit\":\"$(esc "$unit")\",\"masked\":\"no\"}" >>"$KFILE"
       fi
     done
   else
@@ -170,7 +176,7 @@ if [ -z "$DRY_RUN" ] && [ -f "$MSVC_LIST" ]; then
       [ -z "$unit" ] && continue
       if valid_unit "$unit"; then
         unmask_unit "$unit"
-        printf '%s\n' "{\"unit\":\"$unit\",\"masked\":\"no\"}" >>"$KFILE"
+        printf '%s\n' "{\"unit\":\"$(esc "$unit")\",\"masked\":\"no\"}" >>"$KFILE"
       fi
     done
   fi

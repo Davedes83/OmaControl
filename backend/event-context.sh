@@ -38,14 +38,9 @@ try:
     row = con.execute(
         "SELECT cpu_pct, mem_used_mb, mem_total_mb, gpu_pct, "
         "       cpu_temp, gpu_temp, proc_count "
-        "FROM metrics WHERE ts >= ? ORDER BY ts ASC LIMIT 1",
-        (ts - 300,)).fetchone()
-    if not row:
-        row = con.execute(
-            "SELECT cpu_pct, mem_used_mb, mem_total_mb, gpu_pct, "
-            "       cpu_temp, gpu_temp, proc_count "
-            "FROM metrics WHERE ts <= ? ORDER BY ts DESC LIMIT 1",
-            (ts + 300,)).fetchone()
+        "FROM metrics WHERE ts BETWEEN ? AND ? "
+        "ORDER BY abs(ts - ?) ASC LIMIT 1",
+        (ts - 300, ts + 300, ts)).fetchone()
     if row:
         cpu, memu, memt, gpu, ctemp, gtemp, procs = row
         out["state"] = {

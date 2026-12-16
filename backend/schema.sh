@@ -14,8 +14,11 @@
 # migration can never leave a permanently-stuck, version-marked DB.
 SCHEMA_VERSION=5
 
-# The objects bootstrap_tables() creates and schema_repair() verifies:
-# four base tables plus three indexes = 7 required objects.
+# The objects schema_repair() verifies: four base tables plus three
+# indexes = 7 required objects. bootstrap_tables() also creates
+# privacy_events (idempotent), which privacy.sh otherwise creates lazily;
+# it stays out of the required count so existing v5 databases are not
+# forced through a migration just for it — prune/clear guard on it.
 REQUIRED_BASE_TABLES="'metrics','proc_history','app_meta','events'"
 REQUIRED_BASE_INDEXES="'idx_metrics_ts','idx_proc_history_ts','idx_events_ts'"
 # Metrics columns added after the version-4 layout (repaired independently of
@@ -58,6 +61,15 @@ CREATE TABLE IF NOT EXISTS events (
   ts INTEGER, type TEXT, app TEXT, publisher TEXT, msg TEXT, read INTEGER DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_events_ts ON events(ts);
+CREATE TABLE IF NOT EXISTS privacy_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts INTEGER,
+  action TEXT,
+  device TEXT,
+  name TEXT,
+  pid INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_priv_ts ON privacy_events(ts);
 SQL
 }
 

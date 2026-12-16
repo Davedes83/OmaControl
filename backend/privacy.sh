@@ -12,6 +12,13 @@ STATE="$DATA_DIR/privacy_state.json"
 LOG="$DATA_DIR/privacy_events.log"
 NOW=$(date +%s)
 
+# Escape a value for embedding inside a JSON double-quoted string: backslash
+# then quote doubling. Control chars are stripped so stray tabs/newlines can
+# never break the stdout blob (same helper as collect.sh).
+esc() {
+  printf '%s' "$1" | tr -d '\000-\037\177' | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
 # --- Ensure DB + events table exist ---
 sqlite3 -cmd ".timeout 1500" "$DB" "CREATE TABLE IF NOT EXISTS privacy_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -87,7 +94,9 @@ rm -f "$TMP" "$TMP.sorted" "$TMP.prev"
 # --- Build JSON output ---
 DEVICES=""
 while IFS='|' read -r dev pid name; do
-  ENTRY="{\"pid\":$pid,\"device\":\"$dev\",\"name\":\"$name\"}"
+  PID_NUM=$(printf '%s' "$pid" | tr -cd '0-9')
+  [ -n "$PID_NUM" ] || PID_NUM=0
+  ENTRY="{\"pid\":$PID_NUM,\"device\":\"$(esc "$dev")\",\"name\":\"$(esc "$name")\"}"
   if [ -n "$DEVICES" ]; then DEVICES="$DEVICES,"; fi
   DEVICES="$DEVICES$ENTRY"
 done <"$STATE"

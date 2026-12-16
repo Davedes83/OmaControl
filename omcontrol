@@ -35,7 +35,7 @@ DB="${OMCONTROL_DB:-$OMCONTROL_DATA_DIR/history.db}"
 
 usage() {
   sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^#   //; /^$/d'
-  exit 0
+  exit "${1:-0}"
 }
 
 require_int() {
@@ -175,8 +175,12 @@ do_prune() {
   sqlite3 -cmd ".timeout 1500" "$DB" "
     DELETE FROM metrics WHERE ts < $((now - keep_metrics));
     DELETE FROM proc_history WHERE ts < $((now - keep_procs));
-    DELETE FROM events WHERE ts < $((now - keep_events));
-    DELETE FROM privacy_events WHERE ts < $((now - keep_events));" || exit 1
+    DELETE FROM events WHERE ts < $((now - keep_events));" || exit 1
+  # privacy_events is created lazily by privacy.sh on older databases (and
+  # by bootstrap_tables on fresh ones); only delete when it exists.
+  if [ "$(sqlite3 -cmd ".timeout 1500" "$DB" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='privacy_events';" 2>/dev/null)" != "0" ]; then
+    sqlite3 -cmd ".timeout 1500" "$DB" "DELETE FROM privacy_events WHERE ts < $((now - keep_events));" || exit 1
+  fi
   printf 'pruned rows older than: %s metrics / %s proc_history / %s events\n' \
     "$((now - keep_metrics))" "$((now - keep_procs))" "$((now - keep_events))"
 }
@@ -442,17 +446,24 @@ shell_pid() {
 
 do_app() {
   local action="${1:-toggle}"
-  local pid
-  pid=$(shell_pid)
-  [ -n "$pid" ] || { echo "omarchy shell not running" >&2; exit 1; }
+  local pid=""
+  # Only the window actions talk to the shell over IPC; process actions
+  # (kill/pause/renice/disable/...) work through app-action.sh and must
+  # not be refused just because the shell is closed.
+  case "$action" in
+    open | close | toggle | tab)
+      pid=$(shell_pid)
+      [ -n "$pid" ] || { echo "omarchy shell not running" >&2; exit 1; }
+      ;;
+    disable | kill | killall | stop | cont | fast | slow | enable) ;;
+    *) echo "usage: omcontrol app <open|close|toggle|tab INDEX|ACTION NAME>" >&2; exit 1 ;;
+  esac
   case "$action" in
     open) qs ipc --pid "$pid" call davedes.omcontrol openApp ;;
     close) qs ipc --pid "$pid" call davedes.omcontrol closeApp ;;
     toggle) qs ipc --pid "$pid" call davedes.omcontrol toggleApp ;;
     tab) qs ipc --pid "$pid" call davedes.omcontrol setAppTab "${2:-0}" ;;
-    disable|kill|killall|stop|cont|fast|slow) "$SNIPS_DIR/backend/app-action.sh" "$action" "${2:-}" ;;
-    enable) "$SNIPS_DIR/backend/app-action.sh" enable "${2:-}" ;;
-    *) echo "usage: omcontrol app <open|close|toggle|tab INDEX|ACTION NAME>" >&2; exit 1 ;;
+    *) "$SNIPS_DIR/backend/app-action.sh" "$action" "${2:-}" ;;
   esac
 }
 
@@ -472,5 +483,5 @@ case "$cmd" in
   alert-prefs) do_alert_prefs "$@" ;;
   app) do_app "$@" ;;
   "") usage ;;
-  *) echo "unknown command: $cmd" >&2; usage ;;
+  *) echo "unknown command: $cmd" >&2; usage 1 ;;
 esac

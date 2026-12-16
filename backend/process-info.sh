@@ -114,7 +114,11 @@ else
   fi
 fi
 
-# Escape for JSON
-FINAL=$(echo "$FINAL" | sed 's/"/\\"/g' | tr '\n' ' ')
+# Escape for JSON (backslash first, then quote; strip control chars — the
+# same helper collect.sh uses, applied to every interpolated field).
+esc() {
+  printf '%s' "$1" | tr -d '\000-\037\177' | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+FINAL=$(esc "$FINAL")
 
-echo "{\"name\":\"$NAME\",\"description\":\"$FINAL\",\"package\":\"$PKG\"}"
+echo "{\"name\":\"$(esc "$NAME")\",\"description\":\"$FINAL\",\"package\":\"$(esc "$PKG")\"}"
