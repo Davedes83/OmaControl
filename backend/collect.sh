@@ -180,7 +180,10 @@ awk 'NR==FNR { r[$1]=$2; w[$1]=$3; next }
     if (dr<0) dr=0; if (dw<0) dw=0;
     printf "%s %.1f %.1f\n", $1, dr, dw }' "$DS_PRE" "$DS_POST" >"$DISKIO"
 
-df -P >"$DF_FILE" 2>/dev/null
+# Skip efivarfs: statfs on it is a UEFI QueryVariableInfo call, which runs
+# with interrupts off (~16 ms on a Framework Desktop). Every 2 s that starves
+# other drivers, e.g. USB audio drops out on the CPU it lands on.
+df -P -x efivarfs >"$DF_FILE" 2>/dev/null
 DISKS=""
 DISK_MAX_PCT=0
 DF_DEVS=""
