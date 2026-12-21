@@ -18,7 +18,10 @@ DRY_RUN=""
 # pass at a time, the other returns an empty result.
 if [ -z "$DRY_RUN" ]; then
   exec 7>"$DATA_DIR/.omc_enforce.lock" 2>/dev/null &&
-    flock -n 7 2>/dev/null || { echo '{"killed":[],"errors":[]}'; exit 0; }
+    flock -n 7 2>/dev/null || {
+    echo '{"killed":[],"errors":[]}'
+    exit 0
+  }
 fi
 
 # Reject anything that isn't a plain user unit name: no absolute/relative paths,

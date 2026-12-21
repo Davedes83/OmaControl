@@ -87,7 +87,10 @@ send() {
   sig="$1" type="$2" msg="$3"
   PIDS=$(target_pids)
   # Nothing running is not an error (idempotent), but nothing is logged either.
-  [ -n "${PIDS% }" ] || { echo "no running process named $NAME" >&2; return 0; }
+  [ -n "${PIDS% }" ] || {
+    echo "no running process named $NAME" >&2
+    return 0
+  }
   # shellcheck disable=SC2086
   if kill "-$sig" $PIDS 2>/dev/null; then
     log_event "$type" "$msg"
@@ -103,7 +106,10 @@ do_renice() {
   delta="$1" type="$2" msg="$3"
   PIDS=$(target_pids)
   # Nothing running is not an error (idempotent), but nothing is logged either.
-  [ -n "${PIDS% }" ] || { echo "no running process named $NAME" >&2; return 0; }
+  [ -n "${PIDS% }" ] || {
+    echo "no running process named $NAME" >&2
+    return 0
+  }
   # shellcheck disable=SC2086
   if renice -n "$delta" -p $PIDS >/dev/null 2>&1; then
     log_event "$type" "$msg"
@@ -115,21 +121,27 @@ do_renice() {
 }
 
 case "$ACTION" in
-  kill)    send TERM user_kill "Terminated $NAME" ;;
+  kill) send TERM user_kill "Terminated $NAME" ;;
   killall) send KILL user_kill "Force-killed $NAME" ;;
-  stop)    send STOP user_pause "Paused $NAME" ;;
-  cont)    send CONT user_resume "Resumed $NAME" ;;
-  fast)    do_renice -5 user_priority "Priority boost applied to $NAME" ;;
-  slow)    do_renice 5 user_priority "Priority drop applied to $NAME" ;;
+  stop) send STOP user_pause "Paused $NAME" ;;
+  cont) send CONT user_resume "Resumed $NAME" ;;
+  fast) do_renice -5 user_priority "Priority boost applied to $NAME" ;;
+  slow) do_renice 5 user_priority "Priority drop applied to $NAME" ;;
   disable)
-    rules_set_state on >/dev/null || { echo "could not write $RULES_FILE" >&2; exit 1; }
+    rules_set_state on >/dev/null || {
+      echo "could not write $RULES_FILE" >&2
+      exit 1
+    }
     PIDS=$(target_pids)
     # shellcheck disable=SC2086
     [ -n "${PIDS% }" ] && kill -KILL $PIDS 2>/dev/null
     log_event "user_disable" "Disabled $NAME (blocked from launching)"
     ;;
   enable)
-    rules_set_state off >/dev/null || { echo "could not write $RULES_FILE" >&2; exit 1; }
+    rules_set_state off >/dev/null || {
+      echo "could not write $RULES_FILE" >&2
+      exit 1
+    }
     log_event "user_enable" "Re-enabled $NAME"
     ;;
   *)

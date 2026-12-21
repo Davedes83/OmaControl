@@ -73,7 +73,6 @@ NCORES=$(nproc 2>/dev/null || echo 1)
 # awk snippet: the process name is everything after the 4th column.
 PS_NAME_AWK='nm = $0; sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+/, "", nm)'
 
-
 # --- Per-process I/O baseline (read+write bytes) so the same 0.2s window
 #     below yields live accumulated KB/s for each process. ---
 PROC_IO_AWK='{
@@ -178,7 +177,7 @@ CPU_TEMP=""
 for hw in /sys/class/hwmon/hwmon*; do
   HWN=$(cat "$hw/name" 2>/dev/null)
   case "$HWN" in
-    coretemp|k10temp|zenpower) ;;
+    coretemp | k10temp | zenpower) ;;
     *) continue ;;
   esac
   RAW=""
@@ -186,11 +185,14 @@ for hw in /sys/class/hwmon/hwmon*; do
   for lbl in "$hw"/temp*_label; do
     [ -r "$lbl" ] || continue
     case "$(cat "$lbl" 2>/dev/null)" in
-      Package*|Tctl|Tdie) RAW=$(cat "${lbl%_label}_input" 2>/dev/null); break ;;
+      Package* | Tctl | Tdie)
+        RAW=$(cat "${lbl%_label}_input" 2>/dev/null)
+        break
+        ;;
     esac
   done
   [ -n "$RAW" ] || RAW=$(cat "$hw/temp1_input" 2>/dev/null)
-  case "$RAW" in ''|*[!0-9]*) continue ;; esac
+  case "$RAW" in '' | *[!0-9]*) continue ;; esac
   CPU_TEMP=$((RAW / 1000))
   break
 done
@@ -200,19 +202,21 @@ if [ -z "$CPU_TEMP" ]; then
     [ -r "$zdir/temp" ] || continue
     ZTYPE=$(cat "$zdir/type" 2>/dev/null)
     RAW=$(cat "$zdir/temp" 2>/dev/null)
-    case "$RAW" in ''|*[!0-9-]*) continue ;; esac
+    case "$RAW" in '' | *[!0-9-]*) continue ;; esac
     if [ "$ZTYPE" = "x86_pkg_temp" ]; then
       CPU_TEMP=$((RAW / 1000))
       break
     fi
     case "$ZTYPE" in
-      *cpu*|*CPU*|*soc*|*SOC*) [ -n "$CPUISH_ZONE" ] || CPUISH_ZONE=$RAW ;;
+      *cpu* | *CPU* | *soc* | *SOC*) [ -n "$CPUISH_ZONE" ] || CPUISH_ZONE=$RAW ;;
     esac
     [ -n "$FIRST_ZONE" ] || FIRST_ZONE=$RAW
   done
   if [ -z "$CPU_TEMP" ]; then
-    if [ -n "$CPUISH_ZONE" ]; then CPU_TEMP=$((CPUISH_ZONE / 1000))
-    elif [ -n "$FIRST_ZONE" ]; then CPU_TEMP=$((FIRST_ZONE / 1000))
+    if [ -n "$CPUISH_ZONE" ]; then
+      CPU_TEMP=$((CPUISH_ZONE / 1000))
+    elif [ -n "$FIRST_ZONE" ]; then
+      CPU_TEMP=$((FIRST_ZONE / 1000))
     fi
   fi
 fi
@@ -459,7 +463,7 @@ numvar() {
     _v="${_v#"${_v%%[![:space:]]*}"}"
     _v="${_v%"${_v##*[![:space:]]}"}"
     case "$_v" in
-      ''|*[!0-9.]*|*.*.*|.*|*.) _v=0 ;;
+      '' | *[!0-9.]* | *.*.* | .* | *.) _v=0 ;;
     esac
     # strip leading zeros (not valid JSON) but keep "0" and "0.x"
     while :; do
@@ -768,7 +772,6 @@ RECENT_APPS=$(tail -20 "$NEWAPPS_LOG" | tail -5 | awk '{gsub(/["\\]/, " ", $2); 
 [ -n "$RECENT_APPS" ] && RECENT_APPS="[$RECENT_APPS]" || RECENT_APPS="[]"
 
 rm -f "$DATA_DIR/.cur_names.$$" "$DATA_DIR/.new_names.$$" "$DATA_DIR/.promote.$$" "$DATA_DIR/.fresh.$$"
-
 
 # Prunes and metric-spike events are folded into the single sqlite3 call above.
 
