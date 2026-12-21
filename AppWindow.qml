@@ -1,8 +1,10 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
+import Quickshell.Widgets
 // Unqualified import keeps Style/Border/Util available by name; the aliased
 // import is required for Commons.Color.* because QtQuick's Color value type
 // shadows the bare Color identifier on Qt 6.12 / Omarchy 4.5+.
@@ -43,6 +45,21 @@ PanelWindow {
   anchors { top: true; bottom: true; left: true; right: true }
   color: "transparent"
   exclusionMode: ExclusionMode.Ignore
+
+  // The window covers the whole output (Hyprland does not shrink an overlay
+  // surface for the bar's exclusive zone), so the card is centered in the
+  // area the bar leaves free instead: whichever edge the bar is on, and the
+  // full output when the bar is hidden.
+  // Without the bar context (not attached yet) assume the default: a
+  // visible horizontal bar of the theme's size.
+  readonly property int barInset: root.bar
+    ? (root.bar.barHidden ? 0 : (root.bar.barSize || Style.bar.sizeHorizontal))
+    : Style.bar.sizeHorizontal
+  readonly property string barEdge: root.bar ? (root.bar.position || "top") : "top"
+  readonly property int insetTop: root.barEdge === "top" ? root.barInset : 0
+  readonly property int insetBottom: root.barEdge === "bottom" ? root.barInset : 0
+  readonly property int insetLeft: root.barEdge === "left" ? root.barInset : 0
+  readonly property int insetRight: root.barEdge === "right" ? root.barInset : 0
   WlrLayershell.namespace: root.layerNamespace
   WlrLayershell.layer: WlrLayer.Overlay
   WlrLayershell.keyboardFocus: root.open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
@@ -146,7 +163,9 @@ PanelWindow {
 
   // Border specs for the app's card + tooltip surfaces, resolved once from the
   // theme's [popups] / [tooltip] roles so they honor per-theme border styling.
-  readonly property var cardBorderSpec: Border.localOrSurfaceSpec("popups", "border", surfaceBorder, Commons.Color.popups.border, Math.max(1, Style.space(2)))
+  // 1px and partly transparent: the full-strength theme border at 2px read
+  // as a bright outline around the whole card.
+  readonly property var cardBorderSpec: Border.flat(Qt.rgba(surfaceBorder.r, surfaceBorder.g, surfaceBorder.b, 0.55), 1)
   readonly property var tipBorderSpec: Border.localOrSurfaceSpec("tooltip", "border", Commons.Color.tooltip.border, Commons.Color.tooltip.border, Style.normalBorderWidth)
 
   // ---- Data (DB snapshot via sample-json.sh) ----
@@ -177,11 +196,31 @@ PanelWindow {
   ]
   property int subtitleIdx: 0
   readonly property string subtitleText: root.subtitles[root.subtitleIdx % root.subtitles.length]
+  // Header status line: host · uptime · freshness of the latest sample.
+  property int nowSec: Math.floor(Date.now() / 1000)
+  function fmtUptime(sec) {
+    sec = Math.max(0, Number(sec) || 0)
+    var d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60)
+    if (d > 0) return d + "d " + h + "h"
+    if (h > 0) return h + "h " + m + "m"
+    return m + "m"
+  }
+  readonly property string statusText: {
+    var parts = []
+    if (root.sample.host) parts.push(root.sample.host)
+    if (root.sample.uptime_s) parts.push("up " + root.fmtUptime(root.sample.uptime_s + Math.max(0, root.nowSec - (root.sample.last_ts || root.nowSec))))
+    var age = root.sample.last_ts ? root.nowSec - root.sample.last_ts : -1
+    if (age < 0) parts.push("waiting for data")
+    else if (age <= 10) parts.push("live")
+    else parts.push("last sample " + root.fmtUptime(age) + " ago")
+    return parts.join("  \u00b7  ")
+  }
   Timer {
-    interval: 5000
-    running: true
+    interval: 1000
+    running: root.open
     repeat: true
-    onTriggered: root.subtitleIdx++
+    triggeredOnStart: true
+    onTriggered: root.nowSec = Math.floor(Date.now() / 1000)
   }
 
   // Net and Disk series are KB/s (bytes), matching the pill/popup/tooltip.
@@ -390,6 +429,18 @@ PanelWindow {
     "Location Tracking", "New Service Launch", "App Update", "New Suspicious App",
     "App Exit", "App Activity"
   ]
+  readonly property var alertTypeDesc: ({
+    "New App Launch": "An app runs for the first time",
+    "Mic or Cam Access": "An app starts using the microphone or camera",
+    "Service Change": "A user service is masked, unmasked or restarted",
+    "Unsigned App Launch": "An app outside the package repos starts",
+    "Location Tracking": "An app starts reading your location",
+    "New Service Launch": "A new systemd user service appears",
+    "App Update": "An installed app changes version",
+    "New Suspicious App": "An unknown binary from an unusual path starts",
+    "App Exit": "A running app closes",
+    "App Activity": "Sustained CPU, memory or GPU pressure from an app"
+  })
 
   function liveValue(key) {
     switch (key) {
@@ -418,6 +469,62 @@ PanelWindow {
     if (kbs >= 1048576) return (kbs / 1048576).toFixed(1) + " GB/s"
     if (kbs >= 1024) return (kbs / 1024).toFixed(1) + " MB/s"
     return Math.round(kbs) + " KB/s"
+  }
+
+  // ---- App icons ------------------------------------------------------
+  // Resolved the way the shell's own notifications and dock do it: the icon
+  // theme first, then a desktop entry's icon via heuristicLookup. Results
+  // (including misses) are cached per name so rows never re-resolve.
+  property var iconCache: ({})
+  function iconUrl(icon) {
+    var v = String(icon || "")
+    if (!v) return ""
+    if (v.charAt(0) === "/") return "file://" + v
+    return Quickshell.iconPath(v, true) || ""
+  }
+  function iconFor(name, pkg, exe) {
+    var key = (name || "") + "|" + (pkg || "")
+    if (root.iconCache[key] !== undefined) return root.iconCache[key]
+    var base = String(exe || "").split("/").pop()
+    var cands = [name, pkg, base, String(name || "").replace(/-(bin|wrapped|stable)$/, ""),
+                 String(name || "").replace(/^\./, "").replace(/-wrapped$/, "")]
+    var found = ""
+    for (var i = 0; i < cands.length && !found; i++) {
+      var c = String(cands[i] || "")
+      if (c.length < 2) continue
+      var entry = DesktopEntries.heuristicLookup(c)
+      if (entry && entry.icon) found = root.iconUrl(entry.icon)
+      if (!found) found = root.iconUrl(c.toLowerCase())
+    }
+    var cache = root.iconCache
+    cache[key] = found
+    return found
+  }
+  // Kernel threads (kworker/…, ksoftirqd, rcu_*) — hidden from Apps by default.
+  function isKernelThread(a) {
+    if (!a) return false
+    if (a.publisher === "Linux kernel") return true
+    return /^(kworker|ksoftirqd|kswapd|kcompactd|khugepaged|kthreadd|rcu|migration\/|cpuhp\/|idle_inject|irq\/|watchdog|oom_reaper|kblockd|kdevtmpfs|jbd2\/|kcryptd|dmcrypt)/.test(a.name || "")
+  }
+  property bool showSystemThreads: false
+  property int hiddenSystemCount: 0
+  // Table cells: a zero reads as a quiet dash instead of a column of "0%".
+  function cellColor(v) { return (Number(v) || 0) > 0 ? root.dim1 : root.softColor(root.dim2, 0.55) }
+
+  // KB/s -> { v: "1.2", u: "MB/s" } for the big tile numbers.
+  function fmtRate(kbs) {
+    kbs = Math.max(0, Number(kbs) || 0)
+    if (kbs >= 1048576) return { v: (kbs / 1048576).toFixed(1), u: "GB/s" }
+    if (kbs >= 1024) return { v: (kbs / 1024).toFixed(1), u: "MB/s" }
+    return { v: String(Math.round(kbs)), u: "KB/s" }
+  }
+  // Last 15 minutes of a metric, thinned to ~40 points, for tile sparklines.
+  function tileSpark(metric) {
+    var pts = root.seriesFor(metric, 900)
+    var step = Math.max(1, Math.floor(pts.length / 40))
+    var out = []
+    for (var i = 0; i < pts.length; i += step) out.push(Number(pts[i].v) || 0)
+    return out
   }
 
   function seriesFor(metric, windowSecs) {
@@ -759,7 +866,8 @@ PanelWindow {
         byName[k] = { name: nm, cpu: 0, mem: 0, io: 0, gpu: 0, pids: [], spark: [],
                       publisher: cat[i].publisher, verified: cat[i].verified,
                       source: cat[i].source, desc: cat[i].desc,
-                      perms: cat[i].perms || [], disabled: cat[i].disabled, running: false }
+                      perms: cat[i].perms || [], disabled: cat[i].disabled, running: false,
+                      exe: cat[i].exe || "", pkg: cat[i].pkg || "" }
       }
     }
     var out = []
@@ -773,6 +881,13 @@ PanelWindow {
     if (root.activityFilter === "running") out = out.filter(function(a) { return a.running })
     if (root.activityFilter === "not") out = out.filter(function(a) { return !a.running })
     if (root.showDisabledOnly) out = out.filter(function(a) { return a.disabled })
+    if (!root.showSystemThreads && q === "") {
+      var before = out.length
+      out = out.filter(function(a) { return !root.isKernelThread(a) })
+      root.hiddenSystemCount = before - out.length
+    } else {
+      root.hiddenSystemCount = 0
+    }
     out.sort(function(a, b) {
       if (a.running !== b.running) return a.running ? -1 : 1
       return (root.sortVal(b, root.appSort) || 0) - (root.sortVal(a, root.appSort) || 0)
@@ -1170,6 +1285,28 @@ PanelWindow {
   function markEventRead(id) { root.runBackend("events.sh", ["read", "" + id]) ; missingNsTimer() }
   function markAllEventsRead() { root.runBackend("events.sh", ["read-all"]); missingNsTimer() }
   function clearEvents() { root.runBackend("events.sh", ["clear"]); missingNsTimer() }
+  // Delete one event, drop it from the local feed straight away so the list,
+  // the Events badge and the popup update without waiting for the next sample.
+  function clearEvent(ev) {
+    if (!ev || ev.id === undefined) return
+    var src = ev.src === "privacy" ? "privacy" : "events"
+    root.runBackend("events.sh", [src === "privacy" ? "delete-privacy" : "delete", "" + ev.id])
+    var all = root.sample.events || []
+    var keep = []
+    for (var i = 0; i < all.length; i++) {
+      var e = all[i]
+      if (e.id === ev.id && (e.src || "events") === src && e.ts === ev.ts) continue
+      keep.push(e)
+    }
+    var s2 = {}
+    for (var k in root.sample) s2[k] = root.sample[k]
+    s2.events = keep
+    root.sample = s2
+    root.updateBadges()
+    root.computeEvents()
+    root.eventDetail = null
+    missingNsTimer()
+  }
   function setAlertPref(type, mode) { root.runBackend("alert-prefs.sh", ["set", type, mode]) }
   function setAlertsEnabled(on) { root.runBackend("alert-prefs.sh", ["set-enabled", on ? "on" : "off"]) }
   function setAlertProfile(p) {
@@ -1422,6 +1559,7 @@ PanelWindow {
   }
   function missingNsTimer() { refreshTimer.start() }
 
+  onShowSystemThreadsChanged: root.renderApps()
   onDetailAppChanged: {
     root.loadStats(root.detailApp ? root.detailApp.name : "")
     root.loadNet(root.detailApp ? root.detailApp.name : "")
@@ -1452,28 +1590,47 @@ PanelWindow {
   Rectangle {
     anchors.fill: parent
     z: 0
-    color: Commons.Color.menu.scrim
+    // Darker wash than the menu scrim so the card reads as a raised surface.
+    color: Qt.rgba(0, 0, 0, 0.55)
     TapHandler {
       onTapped: root.open = false
     }
   }
 
+  // Soft drop shadow under the card for depth.
+  RectangularShadow {
+    z: 0.5
+    x: card.x
+    y: card.y
+    width: card.width
+    height: card.height
+    radius: card.radius
+    offset.y: Style.space(14)
+    blur: Style.space(56)
+    spread: -Style.space(6)
+    color: Qt.rgba(0, 0, 0, 0.55)
+  }
+
   BorderSurface {
     id: card
     z: 1
-    width: Math.min(root.compact ? Style.space(900) : Style.space(1100), root.width - Style.space(40))
+    readonly property real freeW: root.width - root.insetLeft - root.insetRight
+    readonly property real freeH: root.height - root.insetTop - root.insetBottom
+    width: Math.min(root.compact ? Style.space(900) : Style.space(1100), freeW - Style.space(40))
     // Compact grew from 170 to 224 to make room for the bottom nav rail. At 170
     // the header (48) + separator (1) + nav (46) left the chart ~43px once the
     // Activity page's 16px margins were applied, which crushed the plot and its
     // x-axis labels. 224 keeps a usable chart height with the tabs present.
-    height: Math.min(root.compact ? Style.space(224) : Style.space(880), root.height - Style.space(40))
-    anchors.centerIn: parent
+    // Same height on every tab, so switching tabs never moves the card.
+    height: Math.min(root.compact ? Style.space(224) : Style.space(880), freeH - Style.space(40))
+    x: Math.round(root.insetLeft + (freeW - width) / 2)
+    y: Math.round(root.insetTop + (freeH - height) / 2)
     radius: Style.cornerRadius
     color: root.surface
     borderSpec: root.cardBorderSpec
     clip: true
-    Behavior on height { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
-    Behavior on width { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+    Behavior on height { NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutCubic } }
+    Behavior on width { NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutCubic } }
 
     // Consume clicks on the card body so they never reach the scrim.
     MouseArea { anchors.fill: parent }
@@ -1499,7 +1656,7 @@ PanelWindow {
           // Uppercased meta line (letterSpacing comes from PanelHero) carries the
           // rotating tagline, so the header reads with the same rhythm as the
           // first-party Omarchy panels.
-          meta: root.compact ? "MONITORING" : root.subtitleText
+          meta: root.statusText
           foreground: root.fg
           fontFamily: root.contentFontFamily
           iconComponent: Component {
@@ -1529,6 +1686,18 @@ PanelWindow {
             }
           }
         }
+
+        // Tabs live in the header (desktop-style) instead of a phone-like
+        // bottom rail; icon-only in compact mode.
+        Row {
+          anchors.centerIn: parent
+          spacing: Style.space(4)
+          HeaderTab { iconOnly: root.compact; iconText: "\uf201"; label: "Activity"; active: root.activeTab === 0; onChosen: root.activeTab = 0 }
+          HeaderTab { iconOnly: root.compact; iconText: "\uf00a"; label: "Apps"; active: root.activeTab === 1; onChosen: root.activeTab = 1 }
+          HeaderTab { iconOnly: root.compact; iconText: "\uf0f3"; label: "Alerts"; badge: root.alertBadge > 0 ? root.alertBadge : -1; active: root.activeTab === 2; onChosen: root.activeTab = 2 }
+          HeaderTab { iconOnly: root.compact; iconText: "\uf017"; label: "Events"; badge: root.eventBadge > 0 ? root.eventBadge : -1; active: root.activeTab === 3; onChosen: root.activeTab = 3 }
+          HeaderTab { iconOnly: root.compact; iconText: "\uf013"; label: "Settings"; active: root.activeTab === 4; onChosen: root.activeTab = 4 }
+        }
       }
 
       PanelSeparator {
@@ -1556,14 +1725,33 @@ PanelWindow {
             visible: !root.compact
             anchors.top: parent.top
             anchors.left: parent.left
-            spacing: Style.space(12)
+            anchors.right: rangeRow.left
+            anchors.rightMargin: Style.space(16)
+            spacing: Style.space(10)
+            readonly property real tileW: (width - spacing * 5) / 6
+            function pick(m) {
+              root.selMetric = m
+              if (root.rangeSummary) root.rangeSummary = root.buildRangeSummary(root.rangeSummary.t1, root.rangeSummary.t2)
+            }
 
-            OMCPill { label: "CPU"; value: root.liveValue("cpu") + "%"; active: root.selMetric === "cpu"; onChosen: { root.selMetric = "cpu"; if (root.rangeSummary) root.rangeSummary = root.buildRangeSummary(root.rangeSummary.t1, root.rangeSummary.t2) } }
-            OMCPill { label: "Memory"; value: root.liveValue("mem") + "%"; active: root.selMetric === "mem"; onChosen: { root.selMetric = "mem"; if (root.rangeSummary) root.rangeSummary = root.buildRangeSummary(root.rangeSummary.t1, root.rangeSummary.t2) } }
-            OMCPill { label: "GPU"; value: root.liveValue("gpu") + "%"; active: root.selMetric === "gpu"; onChosen: { root.selMetric = "gpu"; if (root.rangeSummary) root.rangeSummary = root.buildRangeSummary(root.rangeSummary.t1, root.rangeSummary.t2) } }
-            OMCPill { label: "Processes"; value: Math.round(root.liveValue("procs")); active: root.selMetric === "procs"; onChosen: { root.selMetric = "procs"; if (root.rangeSummary) root.rangeSummary = root.buildRangeSummary(root.rangeSummary.t1, root.rangeSummary.t2) } }
-            OMCPill { label: "Disk"; value: "\u2193 " + root.fmtNet(root.sample.disk_r) + "  \u2191 " + root.fmtNet(root.sample.disk_w); active: root.selMetric === "disk"; onChosen: { root.selMetric = "disk"; if (root.rangeSummary) root.rangeSummary = root.buildRangeSummary(root.rangeSummary.t1, root.rangeSummary.t2) } }
-            OMCPill { label: "Net"; value: root.liveValue("net"); active: root.selMetric === "net"; onChosen: { root.selMetric = "net"; if (root.rangeSummary) root.rangeSummary = root.buildRangeSummary(root.rangeSummary.t1, root.rangeSummary.t2) } }
+            MetricTile { width: metricRow.tileW; label: "CPU"; value: String(root.liveValue("cpu")); unit: "%"; spark: root.tileSpark("cpu"); active: root.selMetric === "cpu"; onChosen: metricRow.pick("cpu") }
+            MetricTile { width: metricRow.tileW; label: "Memory"; value: String(root.liveValue("mem")); unit: "%"; spark: root.tileSpark("mem"); active: root.selMetric === "mem"; onChosen: metricRow.pick("mem") }
+            MetricTile { width: metricRow.tileW; label: "GPU"; value: String(root.liveValue("gpu")); unit: "%"; spark: root.tileSpark("gpu"); active: root.selMetric === "gpu"; onChosen: metricRow.pick("gpu") }
+            MetricTile { width: metricRow.tileW; label: "Processes"; value: String(Math.round(root.liveValue("procs"))); unit: ""; spark: root.tileSpark("procs"); active: root.selMetric === "procs"; onChosen: metricRow.pick("procs") }
+            MetricTile {
+              width: metricRow.tileW; label: "Disk"
+              readonly property var r: root.fmtRate((root.sample.disk_r || 0) + (root.sample.disk_w || 0))
+              value: r.v; unit: r.u
+              sub: "\u2193 " + root.fmtNet(root.sample.disk_r) + "  \u2191 " + root.fmtNet(root.sample.disk_w)
+              spark: root.tileSpark("disk"); active: root.selMetric === "disk"; onChosen: metricRow.pick("disk")
+            }
+            MetricTile {
+              width: metricRow.tileW; label: "Network"
+              readonly property var r: root.fmtRate((root.sample.net_rx_kbs || 0) + (root.sample.net_tx_kbs || 0))
+              value: r.v; unit: r.u
+              sub: "\u2193 " + root.fmtNet(root.sample.net_rx_kbs) + "  \u2191 " + root.fmtNet(root.sample.net_tx_kbs)
+              spark: root.tileSpark("net"); active: root.selMetric === "net"; onChosen: metricRow.pick("net")
+            }
           }
 
           Row {
@@ -1571,8 +1759,9 @@ PanelWindow {
             z: 90
             visible: !root.compact
             anchors.top: parent.top
+            anchors.topMargin: Style.space(20)
             anchors.right: parent.right
-            spacing: Style.space(8)
+            spacing: Style.space(6)
 
             RangePill { seconds: 900; active: root.chartWindow === 900; onChosen: root.chartWindow = 900 }
             RangePill { seconds: 3600; active: root.chartWindow === 3600; onChosen: root.chartWindow = 3600 }
@@ -1580,18 +1769,73 @@ PanelWindow {
             RangePill { seconds: 86400; active: root.chartWindow === 86400; onChosen: root.chartWindow = 86400 }
           }
 
-          Text {
+          // Short hint with the full gesture list behind a "?" tooltip.
+          Item {
             id: homeHint
             visible: !root.compact
             anchors.top: metricRow.bottom
-            anchors.topMargin: Style.space(6)
+            anchors.topMargin: Style.space(10)
             anchors.left: parent.left
             anchors.right: parent.right
-            text: "drag a range to see what used it (popup, ranked by the selected pill) · wheel to zoom · drag when zoomed to pan · double-click reset · click a point for that moment's processes"
-            color: root.dim2
-            font.family: root.contentFontFamily
-            font.pixelSize: Style.font.caption
-            elide: Text.ElideRight
+            height: Style.space(18)
+            z: 95
+            Row {
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(6)
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: "Drag across the chart to see what used it"
+                color: root.dim2
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.caption
+              }
+              Rectangle {
+                id: helpDot
+                anchors.verticalCenter: parent.verticalCenter
+                width: Style.space(16); height: width; radius: width / 2
+                color: helpMa.containsMouse ? root.softColor(root.accent, 0.2) : root.softColor(root.fg, 0.07)
+                border.width: 1
+                border.color: root.softColor(root.fg, 0.14)
+                Text {
+                  anchors.centerIn: parent
+                  text: "?"
+                  color: root.dim1
+                  font.family: root.contentFontFamily
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                }
+                MouseArea { id: helpMa; anchors.fill: parent; hoverEnabled: true }
+              }
+            }
+            BorderSurface {
+              visible: helpMa.containsMouse
+              anchors.right: parent.right
+              anchors.top: parent.bottom
+              anchors.topMargin: Style.space(6)
+              width: helpCol.implicitWidth + Style.space(24)
+              height: helpCol.implicitHeight + Style.space(18)
+              radius: Style.cornerRadius
+              color: Commons.Color.tooltip.background
+              borderSpec: root.tipBorderSpec
+              Column {
+                id: helpCol
+                anchors.centerIn: parent
+                spacing: Style.space(4)
+                Repeater {
+                  model: ["Drag a range \u2192 what used it (ranked by the selected tile)",
+                          "Scroll \u2192 zoom   \u00b7   drag while zoomed \u2192 pan",
+                          "Double-click \u2192 reset zoom",
+                          "Click a point \u2192 processes at that moment"]
+                  delegate: Text {
+                    text: modelData
+                    color: Commons.Color.tooltip.text
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                }
+              }
+            }
           }
 
           HistoryGraph {
@@ -1641,7 +1885,7 @@ PanelWindow {
             anchors.bottomMargin: Style.space(6)
             anchors.left: parent.left
             anchors.right: parent.right
-            height: Style.space(24)
+            height: Style.space(46)
             pts: root.tempSeriesFor(root.chartWindow)
             domainStart: graph.domStart
             domainEnd: graph.domEnd
@@ -1738,7 +1982,7 @@ PanelWindow {
                       : root.selMetric === "disk"
                         ? "Disk I/O at " + root.fmtTime(root.drillTs) + " · ranked by I/O · click the chart elsewhere to change the moment"
                         : "Processes at " + root.fmtTime(root.drillTs) + " · click the chart elsewhere to change the moment")
-                  : "Running processes · click a row for details & actions · NET column = live transfer per process"
+                  : "Running processes"
               color: root.dim1
               font.family: root.contentFontFamily
               font.pixelSize: Style.font.caption
@@ -1784,6 +2028,8 @@ PanelWindow {
                 instances: Number(modelData.instances) || 1
                 disabled: modelData.disabled
                 sparks: root.sparksFor(modelData.name)
+                pkg: modelData.pkg || ""
+                exe: modelData.exe || ""
                 onDetails: root.detailApp = ({ name: modelData.name,
                   publisher: modelData.publisher, verified: modelData.verified,
                   source: modelData.source, desc: modelData.desc || "",
@@ -1819,131 +2065,140 @@ PanelWindow {
               onActivated: root.rangeSummary = null
             }
 
+            RectangularShadow {
+              anchors.fill: rpCard
+              radius: rpCard.radius
+              offset.y: Style.space(10)
+              blur: Style.space(40)
+              spread: -Style.space(4)
+              color: Qt.rgba(0, 0, 0, 0.55)
+            }
+
             Rectangle {
+              id: rpCard
               anchors.centerIn: parent
-              width: Math.min(parent.width - Style.space(48), Style.space(360))
-              implicitHeight: rpCol.implicitHeight + Style.space(20)
-              radius: Style.space(14)
+              width: Math.min(parent.width - Style.space(48), Style.space(420))
+              height: rpCol.implicitHeight + Style.space(36)
+              radius: Style.cornerRadius + Style.space(4)
               color: root.surface
               border.width: 1
-              border.color: root.surfaceBorder
+              border.color: root.softColor(root.fg, 0.10)
+              // Swallow clicks so only clicks outside the card close it.
+              MouseArea { anchors.fill: parent }
+
+              readonly property var rs: root.rangeSummary
+              readonly property real topV: (rs && rs.rows.length) ? Math.max(0.0001, rs.rows[0].v) : 1
 
               Column {
                 id: rpCol
-                anchors.fill: parent
-                anchors.margins: Style.space(12)
-                spacing: Style.space(6)
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: Style.space(18)
+                spacing: Style.space(12)
 
-                Row {
+                // Header: title + time range, close button.
+                Item {
                   width: parent.width
-                  spacing: Style.space(8)
-
+                  height: rpTitle.implicitHeight + rpRange.implicitHeight + Style.space(3)
                   Text {
-                    width: parent.width - Style.space(24)
-                    text: (root.rangeSummary ? root.rangeSummary.mlabel : "") + " in dragged range"
+                    id: rpTitle
+                    anchors.left: parent.left
+                    anchors.right: rpClose.left
+                    anchors.rightMargin: Style.space(8)
+                    text: (rpCard.rs ? rpCard.rs.mlabel : "") + " in selected range"
                     color: root.fg
                     font.family: root.contentFontFamily
-                    font.pixelSize: Style.font.body
+                    font.pixelSize: Style.font.subtitle
                     font.bold: true
                     elide: Text.ElideRight
                   }
-
                   Text {
-                    text: "\uf2d3"
+                    id: rpRange
+                    anchors.top: rpTitle.bottom
+                    anchors.topMargin: Style.space(3)
+                    anchors.left: parent.left
+                    text: rpCard.rs
+                        ? "\uf017  " + root.fmtTime(rpCard.rs.t1) + " – " + root.fmtTime(rpCard.rs.t2)
+                          + "  ·  " + rpCard.rs.nsnap + " minute sample" + (rpCard.rs.nsnap === 1 ? "" : "s")
+                        : ""
                     color: root.dim1
                     font.family: root.contentFontFamily
-                    font.pixelSize: Style.font.body
+                    font.pixelSize: Style.font.caption
+                    font.features: { "tnum": 1 }
+                  }
+                  Rectangle {
+                    id: rpClose
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.topMargin: -Style.space(4)
+                    width: Style.space(26); height: width; radius: width / 2
+                    color: rpCloseMa.containsMouse ? root.softColor(root.fg, 0.10) : "transparent"
+                    Text {
+                      anchors.centerIn: parent
+                      text: "\uf00d"
+                      color: rpCloseMa.containsMouse ? root.fg : root.dim1
+                      font.family: root.contentFontFamily
+                      font.pixelSize: Style.font.body
+                    }
                     MouseArea {
+                      id: rpCloseMa
                       anchors.fill: parent
+                      hoverEnabled: true
                       cursorShape: Qt.PointingHandCursor
                       onClicked: root.rangeSummary = null
                     }
                   }
                 }
 
-                Text {
+                // Device peak / average tiles.
+                Row {
+                  id: rpTiles
                   width: parent.width
-                  text: root.rangeSummary
-                      ? root.fmtTime(root.rangeSummary.t1) + " – " + root.fmtTime(root.rangeSummary.t2)
-                        + "   ·   " + root.rangeSummary.nsnap + " minute sample" + (root.rangeSummary.nsnap === 1 ? "" : "s")
-                      : ""
-                  color: root.dim1
-                  font.family: root.contentFontFamily
-                  font.pixelSize: Style.font.caption
-                }
-
-                Text {
-                  width: parent.width
-                  visible: root.rangeSummary
-                           && (root.rangeSummary.metric === "net" || root.rangeSummary.metric === "disk")
-                           && root.rangeSummary.nsnapData < root.rangeSummary.nsnap
-                  text: root.rangeSummary
-                      ? "· per-app " + (root.rangeSummary.metric === "net" ? "network" : "disk I/O")
-                        + " in " + root.rangeSummary.nsnapData + " of " + root.rangeSummary.nsnap + " minute sample"
-                        + (root.rangeSummary.nsnap === 1 ? "" : "s")
-                      : ""
-                  color: root.dim1
-                  font.family: root.contentFontFamily
-                  font.pixelSize: Style.font.caption
-                }
-
-                Text {
-                  width: parent.width
-                  visible: root.rangeSummary && root.rangeSummary.devPeak !== null
-                  text: root.rangeSummary
-                      ? ("Device peak " + root.fmtRangePeak(root.rangeSummary.metric, root.rangeSummary.devPeak)
-                         + (root.rangeSummary.peakAt ? " @ " + root.rangeSummary.peakAt + " · avg " + root.fmtRangeVal(root.rangeSummary.metric, root.rangeSummary.devAvg) : ""))
-                      : ""
-                  color: root.dim2
-                  font.family: root.contentFontFamily
-                  font.pixelSize: Style.font.caption
-                }
-
-                Rectangle {
-                  width: parent.width
-                  height: 1
-                  color: root.surfaceBorder
-                  visible: root.rangeSummary && root.rangeSummary.rows.length > 0
-                }
-
-                Repeater {
-                  model: root.rangeSummary ? root.rangeSummary.rows : []
-                  delegate: Row {
-                    width: rpCol.width
-                    spacing: Style.space(8)
-
-                    Rectangle {
-                      width: Style.space(7)
-                      height: Style.space(7)
-                      anchors.verticalCenter: parent.verticalCenter
-                      radius: Style.space(2)
-                      color: root.accent
-                      opacity: 0.6 + 0.4 * (1 - index / Math.max(1, root.rangeSummary.rows.length))
-                    }
-
-                    Text {
-                      width: parent.width - Style.space(120)
-                      anchors.verticalCenter: parent.verticalCenter
-                      textFormat: Text.PlainText
-                      text: modelData.pretty
-                      color: root.fg
-                      font.family: root.contentFontFamily
-                      font.pixelSize: Style.font.caption
-                      elide: Text.ElideRight
-                    }
-
-                    Text {
-                      width: Style.space(104)
-                      anchors.verticalCenter: parent.verticalCenter
-                      horizontalAlignment: Text.AlignRight
-                      text: root.rangeSummary
-                          ? (root.rangeSummary.metric === "net"
-                              ? Model.fmtRateShort(modelData.srx) + "↓ " + Model.fmtRateShort(modelData.stx) + "↑"
-                              : root.fmtRangeVal(root.rangeSummary.metric, modelData.v))
-                          : ""
-                      color: root.dim1
-                      font.family: root.contentFontFamily
-                      font.pixelSize: Style.font.caption
+                  spacing: Style.space(8)
+                  visible: !!(rpCard.rs && rpCard.rs.devPeak !== null)
+                  Repeater {
+                    model: rpCard.rs && rpCard.rs.devPeak !== null ? [
+                      { k: "DEVICE PEAK", v: root.fmtRangePeak(rpCard.rs.metric, rpCard.rs.devPeak), sub: rpCard.rs.peakAt ? "at " + rpCard.rs.peakAt : "" },
+                      { k: "AVERAGE", v: root.fmtRangeVal(rpCard.rs.metric, rpCard.rs.devAvg), sub: "over the range" }
+                    ] : []
+                    delegate: Rectangle {
+                      width: (rpTiles.width - rpTiles.spacing) / 2
+                      height: Style.space(60)
+                      radius: Style.cornerRadius
+                      color: root.softColor(root.fg, 0.035)
+                      border.width: 1
+                      border.color: root.softColor(root.fg, 0.07)
+                      Column {
+                        anchors.left: parent.left
+                        anchors.leftMargin: Style.space(12)
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Style.space(2)
+                        Text {
+                          text: modelData.k
+                          color: root.dim2
+                          font.family: root.contentFontFamily
+                          font.pixelSize: Style.font.caption * 0.9
+                          font.letterSpacing: 1
+                          font.bold: true
+                        }
+                        Text {
+                          text: modelData.v
+                          color: root.fg
+                          font.family: root.contentFontFamily
+                          font.pixelSize: Style.font.title * 1.1
+                          font.bold: true
+                          font.features: { "tnum": 1 }
+                        }
+                        Text {
+                          visible: modelData.sub !== ""
+                          text: modelData.sub
+                          color: root.dim2
+                          font.family: root.contentFontFamily
+                          font.pixelSize: Style.font.caption * 0.9
+                          font.features: { "tnum": 1 }
+                        }
+                      }
                     }
                   }
                 }
@@ -1951,13 +2206,123 @@ PanelWindow {
                 Text {
                   width: parent.width
                   wrapMode: Text.Wrap
-                  visible: root.rangeSummary && root.rangeSummary.rows.length === 0
-                  text: root.rangeSummary
-                      ? (root.rangeSummary.nsnap === 0
-                          ? "No per-minute process samples cover this range (samples keep ~90 minutes). Zoomed/app-level listing starts applying as new minutes land."
-                          : root.rangeSummary.nsnapData === 0 && (root.rangeSummary.metric === "net" || root.rangeSummary.metric === "disk")
-                              ? "No per-app " + (root.rangeSummary.metric === "net" ? "network" : "disk I/O")
-                                + " data in these minutes yet (per-app collection only started recently)."
+                  visible: !!(rpCard.rs
+                           && (rpCard.rs.metric === "net" || rpCard.rs.metric === "disk")
+                           && rpCard.rs.nsnapData < rpCard.rs.nsnap)
+                  text: rpCard.rs
+                      ? "Per-app " + (rpCard.rs.metric === "net" ? "network" : "disk I/O")
+                        + " data in " + rpCard.rs.nsnapData + " of " + rpCard.rs.nsnap + " minute sample"
+                        + (rpCard.rs.nsnap === 1 ? "" : "s")
+                      : ""
+                  color: root.dim2
+                  font.family: root.contentFontFamily
+                  font.pixelSize: Style.font.caption
+                }
+
+                // Ranked apps: icon, name, value, and a bar scaled to the top app.
+                Column {
+                  width: parent.width
+                  spacing: Style.space(2)
+                  visible: !!(rpCard.rs && rpCard.rs.rows.length > 0)
+                  Item {
+                    width: parent.width
+                    height: Style.space(20)
+                    Text {
+                      anchors.left: parent.left
+                      anchors.verticalCenter: parent.verticalCenter
+                      text: "TOP APPS"
+                      color: root.dim2
+                      font.family: root.contentFontFamily
+                      font.pixelSize: Style.font.caption * 0.9
+                      font.letterSpacing: 1
+                      font.bold: true
+                    }
+                    Text {
+                      anchors.right: parent.right
+                      anchors.verticalCenter: parent.verticalCenter
+                      text: "AVG"
+                      color: root.dim2
+                      font.family: root.contentFontFamily
+                      font.pixelSize: Style.font.caption * 0.9
+                      font.letterSpacing: 1
+                      font.bold: true
+                    }
+                  }
+                  Repeater {
+                    model: rpCard.rs ? rpCard.rs.rows : []
+                    delegate: Item {
+                      width: rpCol.width
+                      height: Style.space(30)
+                      AppIcon {
+                        id: rpIcon
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Style.space(20)
+                        name: modelData.name || ""
+                      }
+                      Text {
+                        id: rpVal
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.topMargin: Style.space(4)
+                        text: rpCard.rs
+                            ? (rpCard.rs.metric === "net"
+                                ? Model.fmtRateShort(modelData.srx) + "↓  " + Model.fmtRateShort(modelData.stx) + "↑"
+                                : root.fmtRangeVal(rpCard.rs.metric, modelData.v))
+                            : ""
+                        color: index === 0 ? root.fg : root.dim1
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.caption
+                        font.bold: index === 0
+                        font.features: { "tnum": 1 }
+                      }
+                      Text {
+                        anchors.left: rpIcon.right
+                        anchors.leftMargin: Style.space(10)
+                        anchors.right: rpVal.left
+                        anchors.rightMargin: Style.space(8)
+                        anchors.top: parent.top
+                        anchors.topMargin: Style.space(4)
+                        textFormat: Text.PlainText
+                        text: modelData.pretty
+                        color: root.fg
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.caption
+                        elide: Text.ElideRight
+                      }
+                      // Share bar
+                      Rectangle {
+                        id: rpTrack
+                        anchors.left: rpIcon.right
+                        anchors.leftMargin: Style.space(10)
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: Style.space(4)
+                        height: Style.space(3)
+                        radius: height / 2
+                        color: root.softColor(root.fg, 0.06)
+                        Rectangle {
+                          height: parent.height
+                          radius: height / 2
+                          width: Math.max(height, parent.width * Math.min(1, modelData.v / rpCard.topV))
+                          color: root.accent
+                          opacity: index === 0 ? 1 : 0.65
+                        }
+                      }
+                    }
+                  }
+                }
+
+                Text {
+                  width: parent.width
+                  wrapMode: Text.Wrap
+                  visible: !!(rpCard.rs && rpCard.rs.rows.length === 0)
+                  text: rpCard.rs
+                      ? (rpCard.rs.nsnap === 0
+                          ? "No per-minute process samples cover this range (samples keep about 90 minutes)."
+                          : rpCard.rs.nsnapData === 0 && (rpCard.rs.metric === "net" || rpCard.rs.metric === "disk")
+                              ? "No per-app " + (rpCard.rs.metric === "net" ? "network" : "disk I/O")
+                                + " data in these minutes yet."
                               : "No per-process data for this range.")
                       : ""
                   color: root.dim2
@@ -1965,12 +2330,16 @@ PanelWindow {
                   font.pixelSize: Style.font.caption
                 }
 
+                Rectangle { width: parent.width; height: 1; color: root.softColor(root.fg, 0.07) }
+
                 Text {
                   width: parent.width
-                  text: "Esc or click outside to close · switch a pill to re-ranked · drag again for a new range"
+                  horizontalAlignment: Text.AlignHCenter
+                  elide: Text.ElideRight
+                  text: "Esc to close  ·  drag again for a new range"
                   color: root.dim2
                   font.family: root.contentFontFamily
-                  font.pixelSize: Style.font.caption
+                  font.pixelSize: Style.font.caption * 0.9
                 }
               }
             }
@@ -2033,17 +2402,42 @@ PanelWindow {
             OMCPill { label: "Disabled"; active: root.showDisabledOnly; onChosen: root.showDisabledOnly = !root.showDisabledOnly }
           }
 
-          Text {
+          Row {
             id: appsTitle
             anchors.top: parent.top
             anchors.topMargin: Style.space(38)
             anchors.left: parent.left
-            anchors.right: parent.right
-            text: (root.filteredApps || []).length + " apps · click a row for details · NET column = system-wide transfer"
-            color: root.dim1
-            font.family: root.contentFontFamily
-            font.pixelSize: Style.font.caption
-            elide: Text.ElideRight
+            spacing: Style.space(6)
+            Text {
+              text: (root.filteredApps || []).length + " apps"
+              color: root.dim1
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.caption
+            }
+            // Kernel threads are hidden by default; one click brings them back.
+            Text {
+              visible: root.hiddenSystemCount > 0 || root.showSystemThreads
+              text: "\u00b7"
+              color: root.dim2
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.caption
+            }
+            Text {
+              visible: root.hiddenSystemCount > 0 || root.showSystemThreads
+              text: root.showSystemThreads ? "Hide system threads"
+                                           : root.hiddenSystemCount + " system threads hidden \u2014 show"
+              color: sysLinkMa.containsMouse ? root.accent : root.softColor(root.accent, 0.8)
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.caption
+              font.underline: sysLinkMa.containsMouse
+              MouseArea {
+                id: sysLinkMa
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.showSystemThreads = !root.showSystemThreads
+              }
+            }
           }
 
           ColHeader {
@@ -2078,236 +2472,186 @@ PanelWindow {
         }
 
         // ---- Alerts page
+        // One row per event type: how it notifies (segmented Toast / Notify /
+        // Off) and whether it pins a marker on the history chart (switch).
         Item {
+          id: alertsPage
           visible: root.activeTab === 2
           anchors.fill: parent
-          anchors.margins: Style.space(16)
+          anchors.margins: Style.space(20)
+          readonly property real contentH: alertsHead.height + Style.space(16) + alertsTable.implicitHeight
 
-          Row {
+          Item {
+            id: alertsHead
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
-            spacing: Style.space(8)
-            Text {
-              text: "\uf013  Alerts config"
-              color: root.fg
-              font.family: root.contentFontFamily
-              font.pixelSize: Style.font.body
-              font.bold: true
+            height: Style.space(44)
+            Column {
+              anchors.left: parent.left
               anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(2)
+              Text {
+                text: "Notifications"
+                color: root.fg
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.subtitle
+                font.bold: true
+              }
+              Text {
+                text: "Toast pops up now · Notify adds a dot on Events · Off only logs it"
+                color: root.dim1
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.caption
+              }
             }
-            Item { width: Style.space(10); height: 1 }
-            OMCPill {
-              label: root.alertPrefs.enabled ? "Alerts ON" : "Alerts OFF"
-              active: root.alertPrefs.enabled !== false
-              onChosen: {
-                var next = !root.alertPrefs.enabled
-                root.alertPrefs = ({ "enabled": next, "types": root.alertPrefs.types || {}, "charts": root.alertPrefs.charts || {} })
-                root.setAlertsEnabled(next)
-                root.refreshSoon()
+            Row {
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(10)
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.alertPrefs.enabled !== false ? "All alerts on" : "All alerts off"
+                color: root.dim1
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.caption
+              }
+              OMCSwitch {
+                anchors.verticalCenter: parent.verticalCenter
+                checked: root.alertPrefs.enabled !== false
+                onToggled: function(on) {
+                  root.alertPrefs = ({ "enabled": on, "types": root.alertPrefs.types || {}, "charts": root.alertPrefs.charts || {} })
+                  root.setAlertsEnabled(on)
+                  root.refreshSoon()
+                }
               }
             }
           }
 
-          Text {
-            id: alertsTitle
-            anchors.top: parent.top
-            anchors.topMargin: Style.space(44)
+          BorderSurface {
+            id: alertsTable
+            anchors.top: alertsHead.bottom
+            anchors.topMargin: Style.space(16)
             anchors.left: parent.left
             anchors.right: parent.right
-            text: "Per event type, pick how it surfaces — Toast · Notify me · Quiet — and whether it leaves a marker on the history chart"
-            color: root.dim1
-            font.family: root.contentFontFamily
-            font.pixelSize: Style.font.caption
-            lineHeight: 1.3
-            wrapMode: Text.WordWrap
-          }
-
-          Text {
-            id: alertsHelp
-            anchors.top: alertsTitle.bottom
-            anchors.topMargin: Style.space(8)
-            anchors.left: parent.left
-            anchors.right: parent.right
-            text: "Each type gets one notification mode below; the Chart marker switch is independent of it. The Alerts ON/OFF pill above silences everything at once."
-            color: root.dim2
-            font.family: root.contentFontFamily
-            font.pixelSize: Style.font.caption
-            lineHeight: 1.3
-            wrapMode: Text.WordWrap
-          }
-
-          Row {
-            anchors.top: alertsHelp.bottom
-            anchors.topMargin: Style.space(14)
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            spacing: Style.space(8)
+            implicitHeight: alertsCol.implicitHeight
+            height: implicitHeight
+            radius: Style.cornerRadius
+            color: root.softColor(root.fg, 0.025)
+            borderSpec: Border.flat(root.softColor(root.fg, 0.08), 1)
+            opacity: root.alertPrefs.enabled !== false ? 1 : 0.45
+            Behavior on opacity { NumberAnimation { duration: Style.duration(150) } }
 
             Column {
-              width: (parent.width - Style.space(24)) / 4
-              spacing: Style.space(6)
-              Rectangle {
-                width: parent.width; height: Style.space(30); radius: Style.space(12)
-                color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.12)
-                border.width: 1
-                border.color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.4)
-                Text {
-                  anchors.left: parent.left; anchors.leftMargin: Style.space(10); anchors.verticalCenter: parent.verticalCenter
-                  text: "Toast"
-                  color: root.accent
-                  font.family: root.contentFontFamily
-                  font.pixelSize: Style.font.body
-                  font.bold: true
-                }
-              }
-              Text {
+              id: alertsCol
+              width: parent.width
+
+              // Column headings
+              Item {
                 width: parent.width
                 height: Style.space(34)
-                text: "Instant desktop pop-up, plus a count dot on the Events tab."
-                color: root.dim2
-                font.family: root.contentFontFamily
-                font.pixelSize: Style.font.caption
-                lineHeight: 1.3
-                wrapMode: Text.WordWrap
+                Text {
+                  anchors.left: parent.left; anchors.leftMargin: Style.space(16)
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: "EVENT"
+                  color: root.dim2
+                  font.family: root.contentFontFamily
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                  font.letterSpacing: 1
+                }
+                Text {
+                  anchors.right: parent.right; anchors.rightMargin: Style.space(16) + Style.space(70) + Style.space(24)
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: Style.space(246)
+                  text: "NOTIFY"
+                  color: root.dim2
+                  font.family: root.contentFontFamily
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                  font.letterSpacing: 1
+                }
+                Text {
+                  anchors.right: parent.right; anchors.rightMargin: Style.space(16)
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: Style.space(70)
+                  horizontalAlignment: Text.AlignRight
+                  text: "CHART"
+                  color: root.dim2
+                  font.family: root.contentFontFamily
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                  font.letterSpacing: 1
+                }
               }
+
               Repeater {
                 model: root.alertTypes
-                delegate: OMCPill {
-                  width: parent.width
-                  active: root.alertMode(modelData) === "toast"
-                  label: modelData
-                  onChosen: root.setAlertMode(modelData, "toast")
+                delegate: Item {
+                  id: alRow
+                  width: alertsCol.width
+                  height: Style.space(52)
+                  property bool hovered: alRowMa.containsMouse
+                  Rectangle {
+                    anchors.top: parent.top
+                    anchors.left: parent.left; anchors.leftMargin: Style.space(16)
+                    anchors.right: parent.right; anchors.rightMargin: Style.space(16)
+                    height: 1
+                    color: root.softColor(root.fg, 0.06)
+                  }
+                  Rectangle {
+                    anchors.fill: parent
+                    color: alRow.hovered ? root.softColor(root.fg, 0.03) : "transparent"
+                  }
+                  MouseArea { id: alRowMa; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
+                  Column {
+                    anchors.left: parent.left; anchors.leftMargin: Style.space(16)
+                    anchors.right: alSeg.left; anchors.rightMargin: Style.space(16)
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(2)
+                    Text {
+                      width: parent.width
+                      elide: Text.ElideRight
+                      text: modelData
+                      color: root.fg
+                      font.family: root.contentFontFamily
+                      font.pixelSize: Style.font.body
+                    }
+                    Text {
+                      width: parent.width
+                      elide: Text.ElideRight
+                      text: root.alertTypeDesc[modelData] || ""
+                      color: root.dim2
+                      font.family: root.contentFontFamily
+                      font.pixelSize: Style.font.caption
+                    }
+                  }
+                  OMCSegmented {
+                    id: alSeg
+                    anchors.right: alChart.left
+                    anchors.rightMargin: Style.space(24)
+                    anchors.verticalCenter: parent.verticalCenter
+                    segWidth: Style.space(82)
+                    options: [{ key: "toast", label: "Toast" }, { key: "notify", label: "Notify" }, { key: "none", label: "Off" }]
+                    value: root.alertMode(modelData)
+                    onChosen: function(k) { root.setAlertMode(modelData, k) }
+                  }
+                  Item {
+                    id: alChart
+                    anchors.right: parent.right; anchors.rightMargin: Style.space(16)
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Style.space(70)
+                    height: Style.space(22)
+                    OMCSwitch {
+                      anchors.right: parent.right
+                      anchors.verticalCenter: parent.verticalCenter
+                      checked: root.chartShown(modelData)
+                      onToggled: function(on) { root.setChartToggle(modelData, on) }
+                    }
+                  }
                 }
               }
             }
-
-            Column {
-              width: (parent.width - Style.space(24)) / 4
-              spacing: Style.space(6)
-              Rectangle {
-                width: parent.width; height: Style.space(30); radius: Style.space(12)
-                color: Qt.rgba(root.warn.r, root.warn.g, root.warn.b, 0.10)
-                border.width: 1
-                border.color: Qt.rgba(root.warn.r, root.warn.g, root.warn.b, 0.45)
-                Text {
-                  anchors.left: parent.left; anchors.leftMargin: Style.space(10); anchors.verticalCenter: parent.verticalCenter
-                  text: "Notify me"
-                  color: root.warn
-                  font.family: root.contentFontFamily
-                  font.pixelSize: Style.font.body
-                  font.bold: true
-                }
-              }
-              Text {
-                width: parent.width
-                height: Style.space(34)
-                text: "No pop-up; adds a red count dot on the Events (bell) tab to check later."
-                color: root.dim2
-                font.family: root.contentFontFamily
-                font.pixelSize: Style.font.caption
-                lineHeight: 1.3
-                wrapMode: Text.WordWrap
-              }
-              Repeater {
-                model: root.alertTypes
-                delegate: OMCPill {
-                  width: parent.width
-                  active: root.alertMode(modelData) === "notify"
-                  label: modelData
-                  onChosen: root.setAlertMode(modelData, "notify")
-                }
-              }
-            }
-
-            Column {
-              width: (parent.width - Style.space(24)) / 4
-              spacing: Style.space(6)
-              Rectangle {
-                width: parent.width; height: Style.space(30); radius: Style.space(12)
-                color: Qt.rgba(root.dim2.r, root.dim2.g, root.dim2.b, 0.10)
-                border.width: 1
-                border.color: Qt.rgba(root.dim1.r, root.dim1.g, root.dim1.b, 0.25)
-                Text {
-                  anchors.left: parent.left; anchors.leftMargin: Style.space(10); anchors.verticalCenter: parent.verticalCenter
-                  text: "No notification"
-                  color: root.dim1
-                  font.family: root.contentFontFamily
-                  font.pixelSize: Style.font.body
-                  font.bold: true
-                }
-              }
-              Text {
-                width: parent.width
-                height: Style.space(34)
-                text: "No pop-up or badge — the event is only logged for later."
-                color: root.dim2
-                font.family: root.contentFontFamily
-                font.pixelSize: Style.font.caption
-                lineHeight: 1.3
-                wrapMode: Text.WordWrap
-              }
-              Repeater {
-                model: root.alertTypes
-                delegate: OMCPill {
-                  width: parent.width
-                  active: root.alertMode(modelData) === "none"
-                  label: modelData
-                  onChosen: root.setAlertMode(modelData, "none")
-                }
-              }
-            }
-
-            Column {
-              width: (parent.width - Style.space(24)) / 4
-              spacing: Style.space(6)
-              Rectangle {
-                width: parent.width; height: Style.space(30); radius: Style.space(12)
-                color: Qt.rgba(root.info.r, root.info.g, root.info.b, 0.10)
-                border.width: 1
-                border.color: Qt.rgba(root.info.r, root.info.g, root.info.b, 0.45)
-                Text {
-                  anchors.left: parent.left; anchors.leftMargin: Style.space(10); anchors.verticalCenter: parent.verticalCenter
-                  text: "Chart marker"
-                  color: root.info
-                  font.family: root.contentFontFamily
-                  font.pixelSize: Style.font.body
-                  font.bold: true
-                }
-              }
-              Text {
-                width: parent.width
-                height: Style.space(34)
-                text: "Pin on the history chart to spot patterns — independent of the modes above."
-                color: root.dim2
-                font.family: root.contentFontFamily
-                font.pixelSize: Style.font.caption
-                lineHeight: 1.3
-                wrapMode: Text.WordWrap
-              }
-              Repeater {
-                model: root.alertTypes
-                delegate: OMCPill {
-                  width: parent.width
-                  active: root.chartShown(modelData)
-                  label: root.chartShown(modelData) ? modelData : (modelData + " · hidden")
-                  onChosen: root.setChartToggle(modelData, !root.chartShown(modelData))
-                }
-              }
-            }
-          }
-
-          Text {
-            visible: false
-            anchors.fill: parent
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            text: "Toggle the global switch to stop all alerts.\nOpen the Events tab to see what you would have been notified about."
-            color: root.dim2
-            font.family: root.contentFontFamily
-            font.pixelSize: Style.font.body
-            lineHeight: 1.4
           }
         }
 
@@ -2320,7 +2664,6 @@ PanelWindow {
           Row {
             anchors.top: parent.top
             anchors.left: parent.left
-            anchors.right: parent.right
             spacing: Style.space(8)
             OMCPill { label: "All"; active: root.eventFilter === "all"; onChosen: root.eventFilter = "all" }
             OMCPill { label: "Launches"; active: root.eventFilter === "new_app"; onChosen: root.eventFilter = "new_app" }
@@ -2329,16 +2672,21 @@ PanelWindow {
             OMCPill { label: "Permissions"; active: root.eventFilter === "permission"; onChosen: root.eventFilter = "permission" }
             OMCPill { label: "Security"; active: root.eventFilter === "security"; onChosen: root.eventFilter = "security" }
             OMCPill { label: "User"; active: root.eventFilter === "user"; onChosen: root.eventFilter = "user" }
-            Item { width: Style.space(6); height: 1 }
+          }
+
+          // List actions sit on the right, unfilled, so they never read as
+          // another filter (and size to their text instead of being clipped).
+          Row {
+            anchors.top: parent.top
+            anchors.right: parent.right
+            spacing: Style.space(4)
             OMCPill {
               visible: root.eventBadge > 0
-              width: Style.space(112)
-              label: "\uf053  Mark all read"
-              active: true
+              label: "\uf00c  Mark all read"
+              active: false
               onChosen: { root.markAllEventsRead(); root.eventBadge = 0; root.computeEvents() }
             }
             OMCPill {
-              width: Style.space(84)
               label: "\uf00d  Clear"
               active: false
               onChosen: { root.clearEvents() }
@@ -2474,19 +2822,13 @@ PanelWindow {
                 font.bold: true
                 anchors.verticalCenter: parent.verticalCenter
               }
-              ButtonGroup {
+              OMCSegmented {
                 id: barModeGroup
                 anchors.verticalCenter: parent.verticalCenter
-                options: [
-                  { value: "name", label: "Name" },
-                  { value: "none", label: "None" }
-                ]
+                segWidth: Style.space(72)
+                options: [{ key: "name", label: "Name" }, { key: "none", label: "None" }]
                 value: root.barPrefs.mode === "none" ? "none" : "name"
-                foreground: root.fg
-                background: root.surface
-                accent: root.accent
-                fontFamily: root.contentFontFamily
-                onChanged: function(v) { root.setBarPrefMode(v) }
+                onChosen: function(v) { root.setBarPrefMode(v) }
               }
             }
 
@@ -2519,42 +2861,53 @@ PanelWindow {
               }
             }
 
+            // Compact toggle chips; a selected chip shows its position in the
+            // bar label (selection order = label order).
             Flow {
               width: parent.width
-              spacing: Style.space(6)
+              spacing: Style.space(8)
               Repeater {
                 model: Model.barStatsCatalog()
                 delegate: Item {
-                  width: (parent.width - Style.space(6)) / 2
+                  id: chip
+                  readonly property bool on: root.isBarPref(modelData.id)
+                  readonly property int order: ((root.barPrefs.stats || []).indexOf(modelData.id)) + 1
+                  width: chipRow.implicitWidth + Style.space(22)
                   height: Style.space(30)
                   Rectangle {
                     anchors.fill: parent
-                    radius: Style.space(12)
-                    color: tileHover.containsMouse || root.isBarPref(modelData.id)
-                        ? Qt.rgba(root.dim2.r, root.dim2.g, root.dim2.b, 0.12)
-                        : "transparent"
-                    border.color: root.isBarPref(modelData.id) ? root.accent : root.dim1
+                    radius: height / 2
+                    color: chip.on ? root.softColor(root.accent, 0.16)
+                         : (tileHover.containsMouse ? root.softColor(root.fg, 0.07) : root.softColor(root.fg, 0.035))
                     border.width: 1
+                    border.color: chip.on ? root.softColor(root.accent, 0.5) : root.softColor(root.fg, 0.09)
+                    Behavior on color { ColorAnimation { duration: Style.duration(120) } }
                   }
                   Row {
-                    anchors.fill: parent
-                    anchors.margins: Style.space(6)
-                    spacing: Style.space(8)
-                    Text {
-                      text: root.isBarPref(modelData.id) ? "\uf14a" : "\uf0c8"
-                      color: root.isBarPref(modelData.id) ? root.accent : root.dim1
-                      font.family: root.contentFontFamily
-                      font.pixelSize: Style.font.caption
+                    id: chipRow
+                    anchors.centerIn: parent
+                    spacing: Style.space(7)
+                    Rectangle {
+                      visible: chip.on
                       anchors.verticalCenter: parent.verticalCenter
+                      width: Style.space(16); height: width; radius: width / 2
+                      color: root.accent
+                      Text {
+                        anchors.centerIn: parent
+                        text: chip.order
+                        color: root.onAccent
+                        font.family: root.contentFontFamily
+                        font.pixelSize: Style.font.caption
+                        font.bold: true
+                      }
                     }
                     Text {
+                      anchors.verticalCenter: parent.verticalCenter
                       text: modelData.label
-                      color: root.dim1
+                      color: chip.on ? root.fg : root.dim1
                       font.family: root.contentFontFamily
                       font.pixelSize: Style.font.caption
-                      anchors.verticalCenter: parent.verticalCenter
-                      elide: Text.ElideRight
-                      width: parent.width - Style.space(26)
+                      font.bold: chip.on
                     }
                   }
                   MouseArea {
@@ -2568,38 +2921,28 @@ PanelWindow {
               }
             }
 
-            Row {
-              spacing: Style.space(6)
-              Rectangle {
-                width: resetText.implicitWidth + Style.space(20)
-                height: Style.space(28); radius: Style.space(12)
-                border.width: 1
-                border.color: root.urgent
-                color: resetPrefsArea.containsMouse ? root.urgent : "transparent"
-                Text {
-                  id: resetText
-                  anchors.centerIn: parent
-                  text: "Reset to default"
-                  color: resetPrefsArea.containsMouse ? root.bg : root.urgent
-                  font.family: root.contentFontFamily
-                  font.pixelSize: Style.font.caption
-                  font.bold: true
-                }
-                MouseArea {
-                  id: resetPrefsArea
-                  anchors.fill: parent
-                  hoverEnabled: true
-                  cursorShape: Qt.PointingHandCursor
-                  onClicked: root.resetBarPrefs()
-                }
+            Text {
+              text: "Reset to default"
+              color: resetPrefsArea.containsMouse ? root.urgent : root.dim1
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.caption
+              font.underline: resetPrefsArea.containsMouse
+              MouseArea {
+                id: resetPrefsArea
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.resetBarPrefs()
               }
             }
 
             Rectangle {
               width: parent.width
-              height: Style.space(42)
-              radius: Style.space(12)
-              color: Qt.rgba(root.dim2.r, root.dim2.g, root.dim2.b, 0.07)
+              height: Style.space(46)
+              radius: Style.cornerRadius
+              color: root.softColor(root.fg, 0.03)
+              border.width: 1
+              border.color: root.softColor(root.fg, 0.07)
               Row {
                 anchors.fill: parent
                 anchors.margins: Style.space(8)
@@ -2612,7 +2955,7 @@ PanelWindow {
                   anchors.verticalCenter: parent.verticalCenter
                 }
                 Text {
-                  width: parent.width - Style.space(70)
+                  width: parent.width - Style.space(76)
                   elide: Text.ElideRight
                   text: "Show unread bell badge in the top bar"
                   color: root.fg
@@ -2620,35 +2963,21 @@ PanelWindow {
                   font.pixelSize: Style.font.caption
                   anchors.verticalCenter: parent.verticalCenter
                 }
-                Rectangle {
-                  width: Style.space(46); height: Style.space(22); radius: Style.space(11)
-                  border.width: 1
-                  border.color: root.barPrefs.barShowBell !== false ? root.accent : root.dim1
-                  color: (bellHover.containsMouse || root.barPrefs.barShowBell !== false) ? root.accentSoft : "transparent"
-                  Text {
-                    anchors.centerIn: parent
-                    text: root.barPrefs.barShowBell !== false ? "ON" : "OFF"
-                    color: root.barPrefs.barShowBell !== false ? root.accent : root.dim1
-                    font.family: root.contentFontFamily
-                    font.pixelSize: Style.font.caption
-                    font.bold: true
-                  }
-                  MouseArea {
-                    id: bellHover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.setBarShowBell(root.barPrefs.barShowBell === false)
-                  }
+                OMCSwitch {
+                  anchors.verticalCenter: parent.verticalCenter
+                  checked: root.barPrefs.barShowBell !== false
+                  onToggled: function(on) { root.setBarShowBell(on) }
                 }
               }
             }
 
             Rectangle {
               width: parent.width
-              height: Style.space(42)
-              radius: Style.space(12)
-              color: Qt.rgba(root.dim2.r, root.dim2.g, root.dim2.b, 0.07)
+              height: Style.space(46)
+              radius: Style.cornerRadius
+              color: root.softColor(root.fg, 0.03)
+              border.width: 1
+              border.color: root.softColor(root.fg, 0.07)
               Row {
                 anchors.fill: parent
                 anchors.margins: Style.space(8)
@@ -2661,7 +2990,7 @@ PanelWindow {
                   anchors.verticalCenter: parent.verticalCenter
                 }
                 Text {
-                  width: parent.width - Style.space(70)
+                  width: parent.width - Style.space(76)
                   elide: Text.ElideRight
                   text: "Per-process network attribution in charts"
                   color: root.fg
@@ -2669,26 +2998,10 @@ PanelWindow {
                   font.pixelSize: Style.font.caption
                   anchors.verticalCenter: parent.verticalCenter
                 }
-                Rectangle {
-                  width: Style.space(46); height: Style.space(22); radius: Style.space(11)
-                  border.width: 1
-                  border.color: root.perProcNet ? root.accent : root.dim1
-                  color: (netHover.containsMouse || root.perProcNet) ? root.accentSoft : "transparent"
-                  Text {
-                    anchors.centerIn: parent
-                    text: root.perProcNet ? "ON" : "OFF"
-                    color: root.perProcNet ? root.accent : root.dim1
-                    font.family: root.contentFontFamily
-                    font.pixelSize: Style.font.caption
-                    font.bold: true
-                  }
-                  MouseArea {
-                    id: netHover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.setPerProcNet(!root.perProcNet)
-                  }
+                OMCSwitch {
+                  anchors.verticalCenter: parent.verticalCenter
+                  checked: root.perProcNet
+                  onToggled: function(on) { root.setPerProcNet(on) }
                 }
               }
             }
@@ -2754,9 +3067,12 @@ PanelWindow {
                   onClicked: if (spp.action) spp.action()
                 }
               }
-              SensPill { label: "Mild"; active: root.alertProfile === "mild"; action: function() { root.setAlertProfile("mild") } }
-              SensPill { label: "Medium"; active: root.alertProfile === "medium"; action: function() { root.setAlertProfile("medium") } }
-              SensPill { label: "Severe"; active: root.alertProfile === "severe"; action: function() { root.setAlertProfile("severe") } }
+              OMCSegmented {
+                segWidth: Style.space(84)
+                options: [{ key: "mild", label: "Mild" }, { key: "medium", label: "Medium" }, { key: "severe", label: "Severe" }]
+                value: root.alertProfile
+                onChosen: function(k) { root.setAlertProfile(k) }
+              }
             }
 
             Flow {
@@ -2856,22 +3172,24 @@ PanelWindow {
 
             Rectangle {
               width: parent.width
-              height: Style.space(42)
-              radius: Style.space(12)
-              color: Qt.rgba(root.dim2.r, root.dim2.g, root.dim2.b, 0.07)
+              height: Style.space(46)
+              radius: Style.cornerRadius
+              color: root.softColor(root.fg, 0.03)
+              border.width: 1
+              border.color: root.softColor(root.fg, 0.07)
               Row {
                 anchors.fill: parent
                 anchors.margins: Style.space(8)
                 spacing: Style.space(8)
                 Text {
-                  text: "\uf7b6"
+                  text: "\uf0f4"
                   color: root.barPrefs.showBuyButton !== false ? root.accent : root.dim1
                   font.family: root.contentFontFamily
                   font.pixelSize: Style.font.body
                   anchors.verticalCenter: parent.verticalCenter
                 }
                 Text {
-                  width: parent.width - Style.space(70)
+                  width: parent.width - Style.space(76)
                   elide: Text.ElideRight
                   text: "Show the Buy Me a Coffee button"
                   color: root.fg
@@ -2879,26 +3197,10 @@ PanelWindow {
                   font.pixelSize: Style.font.caption
                   anchors.verticalCenter: parent.verticalCenter
                 }
-                Rectangle {
-                  width: Style.space(46); height: Style.space(22); radius: Style.space(11)
-                  border.width: 1
-                  border.color: root.barPrefs.showBuyButton !== false ? root.accent : root.dim1
-                  color: (buyCoffeeHover.containsMouse || root.barPrefs.showBuyButton !== false) ? root.accentSoft : "transparent"
-                  Text {
-                    anchors.centerIn: parent
-                    text: root.barPrefs.showBuyButton !== false ? "ON" : "OFF"
-                    color: root.barPrefs.showBuyButton !== false ? root.accent : root.dim1
-                    font.family: root.contentFontFamily
-                    font.pixelSize: Style.font.caption
-                    font.bold: true
-                  }
-                  MouseArea {
-                    id: buyCoffeeHover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.setShowBuyButton(root.barPrefs.showBuyButton === false)
-                  }
+                OMCSwitch {
+                  anchors.verticalCenter: parent.verticalCenter
+                  checked: root.barPrefs.showBuyButton !== false
+                  onToggled: function(on) { root.setShowBuyButton(on) }
                 }
               }
             }
@@ -2913,32 +3215,6 @@ PanelWindow {
         foreground: root.fg
       }
 
-      // ==================== Bottom nav
-      Item {
-        Layout.fillWidth: true
-        // Compact previously forced this to 0, which collapsed the row but left
-        // its children laid out — so the tabs overflowed and drew straight on
-        // top of the chart (visible in the compact screenshot as icons sitting
-        // over the x-axis labels). Give the row a real compact height so the
-        // rail occupies its own band at the bottom of the card.
-        Layout.preferredHeight: root.compact ? Style.space(46) : Style.space(84)
-        Rectangle {
-          anchors.fill: parent
-          color: "transparent"
-        }
-        // Fixed-width tabs in a centred group. Previously each tab took a fifth
-        // of the whole 1100px card, which left ~180px of dead space between a
-        // ~40px pill and made the rail read as scattered dots.
-        Row {
-          anchors.centerIn: parent
-          spacing: Style.space(root.compact ? 10 : 6)
-          NavTab { width: Style.space(root.compact ? 44 : 112); height: Style.space(root.compact ? 40 : 60); iconOnly: root.compact; iconText: "\uf201"; label: "Activity"; active: root.activeTab === 0; onChosen: root.activeTab = 0 }
-          NavTab { width: Style.space(root.compact ? 44 : 112); height: Style.space(root.compact ? 40 : 60); iconOnly: root.compact; iconText: "\uf00a"; label: "Apps"; active: root.activeTab === 1; onChosen: root.activeTab = 1 }
-          NavTab { width: Style.space(root.compact ? 44 : 112); height: Style.space(root.compact ? 40 : 60); iconOnly: root.compact; iconText: "\uf0f3"; label: "Alerts"; badge: root.alertBadge > 0 ? root.alertBadge : -1; active: root.activeTab === 2; onChosen: root.activeTab = 2 }
-          NavTab { width: Style.space(root.compact ? 44 : 112); height: Style.space(root.compact ? 40 : 60); iconOnly: root.compact; iconText: "\uf017"; label: "Events"; badge: root.eventBadge > 0 ? root.eventBadge : -1; active: root.activeTab === 3; onChosen: root.activeTab = 3 }
-          NavTab { width: Style.space(root.compact ? 44 : 112); height: Style.space(root.compact ? 40 : 60); iconOnly: root.compact; iconText: "\uf013"; label: "Settings"; active: root.activeTab === 4; onChosen: root.activeTab = 4 }
-        }
-      }
     }
   }
 
@@ -2961,8 +3237,8 @@ PanelWindow {
     anchors.topMargin: (root.compact ? Style.space(48) : Style.space(64)) + Style.space(16)
     anchors.left: card.left
     anchors.leftMargin: Style.space(16)
-    width: Style.space(430)
-    maxPanelHeight: card.height - Style.space(64) - Style.space(84) - Style.space(32)
+    width: Style.space(480)
+    maxPanelHeight: card.height - (root.compact ? Style.space(48) : Style.space(64)) - Style.space(32)
     onClose: root.detailApp = null
     onKill: function(name) { root.appAction("kill", name); root.detailApp = null }
     onDisable: function(name) { root.confirmedDisable(name) }
@@ -3079,13 +3355,44 @@ PanelWindow {
     }
   }
 
-  component RangePill: OMCPill {
+  // Chart range chip: same look as the Settings stat chips (outlined pill,
+  // soft accent wash + accent outline when selected).
+  component RangePill: Item {
     id: rp
     property int seconds: 3600
-    label: rp.seconds >= 86400 ? "1d"
+    property bool active: false
+    signal chosen()
+    readonly property string label: rp.seconds >= 86400 ? "1d"
          : rp.seconds >= 21600 ? "6h"
          : rp.seconds >= 3600 ? "1h"
          : "15m"
+    width: Math.max(Style.space(44), rpText.implicitWidth + Style.space(24))
+    height: Style.space(30)
+    Rectangle {
+      anchors.fill: parent
+      radius: height / 2
+      color: rp.active ? root.softColor(root.accent, 0.16)
+           : (rpMa.containsMouse ? root.softColor(root.fg, 0.07) : root.softColor(root.fg, 0.035))
+      border.width: 1
+      border.color: rp.active ? root.softColor(root.accent, 0.5) : root.softColor(root.fg, 0.09)
+      Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+    }
+    Text {
+      id: rpText
+      anchors.centerIn: parent
+      text: rp.label
+      color: rp.active ? root.fg : root.dim1
+      font.family: root.contentFontFamily
+      font.pixelSize: Style.font.caption
+      font.bold: rp.active
+    }
+    MouseArea {
+      id: rpMa
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: rp.chosen()
+    }
   }
 
   // Sort dropdown for the Activity / Apps lists. Options: [{v, label}].
@@ -3199,6 +3506,75 @@ PanelWindow {
     }
   }
 
+  // Header tab: icon + label inline on a pill; accent wash when active.
+  component HeaderTab: Item {
+    id: ht
+    property string iconText: ""
+    property string label: ""
+    property int badge: -1
+    property bool active: false
+    property bool iconOnly: false
+    signal chosen()
+    implicitWidth: htRow.implicitWidth + Style.space(ht.iconOnly ? 18 : 24)
+    implicitHeight: Style.space(32)
+    width: implicitWidth
+    height: implicitHeight
+    Rectangle {
+      anchors.fill: parent
+      radius: Math.min(height / 2, Style.space(10))
+      color: ht.active ? root.softColor(root.accent, 0.16)
+           : (htMa.containsMouse ? root.softColor(root.fg, 0.06) : "transparent")
+      border.width: ht.active ? 1 : 0
+      border.color: root.softColor(root.accent, 0.35)
+      Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+    }
+    Row {
+      id: htRow
+      anchors.centerIn: parent
+      spacing: Style.space(7)
+      Text {
+        anchors.verticalCenter: parent.verticalCenter
+        text: ht.iconText
+        color: ht.active ? root.accent : (htMa.containsMouse ? root.fg : root.dim1)
+        font.family: root.contentFontFamily
+        font.pixelSize: Style.font.body
+      }
+      Text {
+        visible: !ht.iconOnly
+        anchors.verticalCenter: parent.verticalCenter
+        text: ht.label
+        color: ht.active ? root.fg : (htMa.containsMouse ? root.fg : root.dim1)
+        font.family: root.contentFontFamily
+        font.pixelSize: Style.font.body
+        font.bold: ht.active
+      }
+      Rectangle {
+        visible: ht.badge >= 0
+        anchors.verticalCenter: parent.verticalCenter
+        width: Math.max(height, htBadge.implicitWidth + Style.space(8))
+        height: Style.space(16)
+        radius: height / 2
+        color: root.urgent
+        Text {
+          id: htBadge
+          anchors.centerIn: parent
+          text: ht.badge
+          color: root.onColor(root.urgent)
+          font.family: root.contentFontFamily
+          font.pixelSize: Style.font.caption
+          font.bold: true
+        }
+      }
+    }
+    MouseArea {
+      id: htMa
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: ht.chosen()
+    }
+  }
+
   component NavTab: Rectangle {
     id: nt
     property string iconText: ""
@@ -3297,13 +3673,195 @@ PanelWindow {
     }
   }
 
+  // Activity stat tile: label, large value + unit, optional breakdown line and
+  // a 15-minute sparkline. Selected = accent outline and a faint accent wash.
+  component MetricTile: Item {
+    id: mt
+    property string label: ""
+    property string value: ""
+    property string unit: ""
+    property string sub: ""
+    property var spark: []
+    property bool active: false
+    signal chosen()
+    height: Style.space(70)
+    BorderSurface {
+      anchors.fill: parent
+      radius: Style.cornerRadius
+      color: mt.active ? root.softColor(root.accent, 0.10)
+                       : (mtMa.containsMouse ? root.softColor(root.fg, 0.05) : root.softColor(root.fg, 0.03))
+      borderSpec: Border.flat(mt.active ? root.softColor(root.accent, 0.55) : root.softColor(root.fg, 0.08), 1)
+      Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+    }
+    Sparkline {
+      anchors.right: parent.right
+      anchors.rightMargin: Style.space(10)
+      anchors.top: parent.top
+      anchors.topMargin: Style.space(10)
+      width: Math.min(Style.space(56), parent.width * 0.34)
+      height: Style.space(18)
+      data: mt.spark
+      opacity: mt.active ? 1 : 0.55
+    }
+    Column {
+      anchors.left: parent.left
+      anchors.leftMargin: Style.space(12)
+      anchors.top: parent.top
+      anchors.topMargin: Style.space(9)
+      spacing: Style.space(1)
+      Text {
+        text: mt.label.toUpperCase()
+        color: mt.active ? root.accent : root.dim2
+        font.family: root.contentFontFamily
+        font.pixelSize: Style.font.caption
+        font.bold: true
+        font.letterSpacing: 1
+      }
+      Row {
+        spacing: Style.space(3)
+        Text {
+          text: mt.value
+          color: root.fg
+          font.family: root.contentFontFamily
+          font.pixelSize: Math.round(Style.font.title * 1.45)
+          font.bold: true
+          font.features: { "tnum": 1 }
+        }
+        Text {
+          anchors.baseline: parent.children[0].baseline
+          visible: mt.unit !== ""
+          text: mt.unit
+          color: root.dim1
+          font.family: root.contentFontFamily
+          font.pixelSize: Style.font.caption
+        }
+      }
+      Text {
+        visible: mt.sub !== ""
+        text: mt.sub
+        color: root.dim2
+        font.family: root.contentFontFamily
+        font.pixelSize: Style.font.caption
+        font.features: { "tnum": 1 }
+      }
+    }
+    MouseArea {
+      id: mtMa
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: mt.chosen()
+    }
+  }
+
+  // ---- Shared premium controls ------------------------------------------
+  // On/off switch: a track with a sliding knob, accent when on.
+  component OMCSwitch: Item {
+    id: sw
+    property bool checked: false
+    signal toggled(bool on)
+    implicitWidth: Style.space(38)
+    implicitHeight: Style.space(22)
+    width: implicitWidth
+    height: implicitHeight
+    Rectangle {
+      anchors.fill: parent
+      radius: height / 2
+      color: sw.checked ? root.accent : root.softColor(root.fg, swMa.containsMouse ? 0.16 : 0.11)
+      border.width: 1
+      border.color: sw.checked ? root.accent : root.softColor(root.fg, 0.14)
+      Behavior on color { ColorAnimation { duration: Style.duration(140) } }
+    }
+    Rectangle {
+      width: parent.height - Style.space(6)
+      height: width
+      radius: width / 2
+      y: Style.space(3)
+      x: sw.checked ? parent.width - width - Style.space(3) : Style.space(3)
+      color: sw.checked ? root.onAccent : root.dim1
+      Behavior on x { NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
+    }
+    MouseArea {
+      id: swMa
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: sw.toggled(!sw.checked)
+    }
+  }
+
+  // Segmented control: equal-width segments in one track, the chosen one
+  // raised on a sliding accent-tinted thumb.
+  component OMCSegmented: Item {
+    id: seg
+    property var options: []          // [{ key, label }]
+    property string value: ""
+    property real segWidth: Style.space(80)
+    property real segHeight: Style.space(28)
+    signal chosen(string key)
+    readonly property int selIndex: {
+      for (var i = 0; i < seg.options.length; i++) if (seg.options[i].key === seg.value) return i
+      return -1
+    }
+    implicitWidth: seg.options.length * seg.segWidth + Style.space(6)
+    implicitHeight: seg.segHeight + Style.space(6)
+    width: implicitWidth
+    height: implicitHeight
+    Rectangle {
+      anchors.fill: parent
+      radius: Math.min(height / 2, Style.space(10))
+      color: root.softColor(root.fg, 0.06)
+      border.width: 1
+      border.color: root.softColor(root.fg, 0.09)
+    }
+    Rectangle {
+      visible: seg.selIndex >= 0
+      x: Style.space(3) + Math.max(0, seg.selIndex) * seg.segWidth
+      y: Style.space(3)
+      width: seg.segWidth
+      height: seg.segHeight
+      radius: Math.min(height / 2, Style.space(8))
+      color: root.softColor(root.accent, 0.22)
+      border.width: 1
+      border.color: root.softColor(root.accent, 0.45)
+      Behavior on x { NumberAnimation { duration: Style.duration(160); easing.type: Easing.OutCubic } }
+    }
+    Row {
+      x: Style.space(3)
+      y: Style.space(3)
+      Repeater {
+        model: seg.options
+        delegate: Item {
+          width: seg.segWidth
+          height: seg.segHeight
+          Text {
+            anchors.centerIn: parent
+            text: modelData.label
+            color: index === seg.selIndex ? root.fg : (segMa.containsMouse ? root.dim1 : root.dim2)
+            font.family: root.contentFontFamily
+            font.pixelSize: Style.font.caption
+            font.bold: index === seg.selIndex
+          }
+          MouseArea {
+            id: segMa
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: seg.chosen(modelData.key)
+          }
+        }
+      }
+    }
+  }
+
   component ActionChip: Item {
     id: chip
     property string label: ""
     property bool danger: false
     property bool hovered: false
     signal chosen()
-    width: Style.space(16) + chipText.implicitWidth
+    property real padX: Style.space(16)
+    width: chip.padX + chipText.implicitWidth
     height: Style.space(22)
     BorderSurface {
       anchors.fill: parent
@@ -3379,24 +3937,15 @@ PanelWindow {
       // Monogram avatar (AppControl's circular app icon). app_meta carries no icon
       // path, so the circle shows the app's initial on a stable per-name colour
       // derived from root.avatarColor(), which blends toward the theme accent.
-      Rectangle {
+      AppIcon {
         id: arAvatar
         anchors.left: parent.left
         anchors.leftMargin: Style.space(8)
         anchors.verticalCenter: parent.verticalCenter
-        width: root.rowAvatarSize
-        height: width
-        radius: width / 2
-        color: root.avatarColor(ar.appName)
-        Text {
-          anchors.centerIn: parent
-          textFormat: Text.PlainText
-          text: ar.appName.length > 0 ? ar.appName.charAt(0).toUpperCase() : "?"
-          color: root.onColor(root.avatarColor(ar.appName))
-          font.family: root.contentFontFamily
-          font.pixelSize: Style.font.bodySmall
-          font.bold: true
-        }
+        name: ar.appName
+        pkg: ar.app.pkg || ""
+        exe: ar.app.exe || ""
+        kernel: root.isKernelThread(ar.app)
       }
 
       Rectangle {
@@ -3488,15 +4037,16 @@ PanelWindow {
           width: ar.app.verified ? root.trustChipW : 0
           height: root.trustChipH
           radius: root.trustChipR
-          // Solid, high-contrast green so the trusted state stays legible even
-          // when the row itself is tinted red for high CPU.
-          color: root.ok
+          // Quiet for the normal case; colour is kept for the exceptions.
+          color: "transparent"
           border.width: 0
           Text {
             id: arVerTxt
-            anchors.centerIn: parent
-            text: "\uf058  Verified"
-            color: root.onColor(root.ok)
+            anchors.left: parent.left
+            anchors.leftMargin: Style.space(6)
+            anchors.verticalCenter: parent.verticalCenter
+            text: "\uf00c  Verified"
+            color: root.softColor(root.ok, 0.75)
             font.family: root.contentFontFamily
             font.pixelSize: Style.font.caption
           }
@@ -3575,8 +4125,9 @@ PanelWindow {
         anchors.verticalCenter: parent.verticalCenter
         width: root.colWidth("net")
         horizontalAlignment: Text.AlignHCenter
-        text: root.fmtNet((root.sample.net_rx_kbs || 0) + (root.sample.net_tx_kbs || 0))
-        color: root.dim1
+        text: ((ar.app.nr || 0) + (ar.app.nt || 0)) >= 1 ? root.fmtNet((ar.app.nr || 0) + (ar.app.nt || 0)) : "\u2013"
+        color: root.cellColor(((ar.app.nr || 0) + (ar.app.nt || 0)) >= 1 ? 1 : 0)
+        font.features: { "tnum": 1 }
         font.family: root.contentFontFamily
         font.pixelSize: Style.font.caption
       }
@@ -3587,8 +4138,9 @@ PanelWindow {
         anchors.verticalCenter: parent.verticalCenter
         width: root.colWidth("disk")
         horizontalAlignment: Text.AlignHCenter
-        text: root.fmtNet(ar.app.io || 0)
-        color: root.dim1
+        text: Math.round(ar.app.io || 0) > 0 ? root.fmtNet(ar.app.io || 0) : "\u2013"
+        color: root.cellColor(Math.round(ar.app.io || 0))
+        font.features: { "tnum": 1 }
         font.family: root.contentFontFamily
         font.pixelSize: Style.font.caption
       }
@@ -3599,8 +4151,9 @@ PanelWindow {
         anchors.verticalCenter: parent.verticalCenter
         width: root.colWidth("gpu")
         horizontalAlignment: Text.AlignHCenter
-        text: Math.round(ar.app.gpu || 0) + "%"
-        color: root.dim1
+        text: Math.round(ar.app.gpu || 0) > 0 ? Math.round(ar.app.gpu || 0) + "%" : "\u2013"
+        color: root.cellColor(Math.round(ar.app.gpu || 0))
+        font.features: { "tnum": 1 }
         font.family: root.contentFontFamily
         font.pixelSize: Style.font.caption
       }
@@ -3611,8 +4164,9 @@ PanelWindow {
         anchors.verticalCenter: parent.verticalCenter
         width: root.colWidth("mem")
         horizontalAlignment: Text.AlignHCenter
-        text: Math.round(ar.app.mem || 0) + "%"
-        color: root.dim1
+        text: Math.round(ar.app.mem || 0) > 0 ? Math.round(ar.app.mem || 0) + "%" : "\u2013"
+        color: root.cellColor(Math.round(ar.app.mem || 0))
+        font.features: { "tnum": 1 }
         font.family: root.contentFontFamily
         font.pixelSize: Style.font.caption
       }
@@ -4019,8 +4573,8 @@ PanelWindow {
         { k: "GPU", v: Math.round(s.gpu) + "%" },
         { k: "PROCS", v: "" + s.procs }
       ]
-      if (s.cpu_temp) arr.push({ k: "CPU TMP", v: s.cpu_temp + "°" })
-      if (s.gpu_temp) arr.push({ k: "GPU TMP", v: s.gpu_temp + "°" })
+      if (s.cpu_temp) arr.push({ k: "CPU °C", v: Math.round(s.cpu_temp) + "°" })
+      if (s.gpu_temp) arr.push({ k: "GPU °C", v: Math.round(s.gpu_temp) + "°" })
       return arr
     })()
 
@@ -4034,17 +4588,24 @@ PanelWindow {
       }
     }
 
+    RectangularShadow {
+      anchors.fill: edpCard
+      radius: edpCard.radius
+      offset.y: Style.space(10)
+      blur: Style.space(40)
+      spread: -Style.space(4)
+      color: Qt.rgba(0, 0, 0, 0.55)
+    }
+
     BorderSurface {
       id: edpCard
       // Hugs edpFlick's content up to cardMaxH, then scrolls.
       width: edp.cardW
       height: Math.min(edp.cardMaxH, edpFlick.contentHeight + Style.space(44))
       anchors.centerIn: parent
-      radius: Style.space(16)
+      radius: Style.cornerRadius + Style.space(4)
       color: root.surface
-      // Same themed border spec as the main card, so the modal reads as part of
-      // the same surface family rather than a plain outlined rectangle.
-      borderSpec: root.cardBorderSpec
+      borderSpec: Border.flat(root.softColor(root.fg, 0.10), 1)
       clip: true
       MouseArea { anchors.fill: parent }
 
@@ -4099,14 +4660,16 @@ PanelWindow {
           width: edpBody.width
           spacing: Style.space(10)
           Rectangle {
-            width: Style.space(36)
-            height: Style.space(36)
-            radius: width / 2
-            color: edp.typed
+            width: Style.space(40)
+            height: Style.space(40)
+            radius: Style.cornerRadius + Style.space(2)
+            color: root.softColor(edp.typed, 0.16)
+            border.width: 1
+            border.color: root.softColor(edp.typed, 0.40)
             Text {
               anchors.centerIn: parent
               text: root.eventIcon(edp.ev.kind || "")
-              color: "white"
+              color: edp.typed
               font.family: root.contentFontFamily
               font.pixelSize: Style.font.body
             }
@@ -4124,7 +4687,7 @@ PanelWindow {
               text: edp.ev.app || "System"
               color: root.fg
               font.family: root.contentFontFamily
-              font.pixelSize: Style.font.heading
+              font.pixelSize: Style.font.subtitle
               font.bold: true
             }
             Text {
@@ -4138,13 +4701,34 @@ PanelWindow {
             }
           }
         }
-        Text {
-          width: edpBody.width
-          text: root.eventKindLabel(edp.ev.kind || "")
-          color: edp.typed
-          font.family: root.contentFontFamily
-          font.pixelSize: Style.font.caption
-          font.bold: true
+        Row {
+          spacing: Style.space(8)
+          Rectangle {
+            anchors.verticalCenter: parent.verticalCenter
+            height: Style.space(20)
+            width: edpKind.implicitWidth + Style.space(16)
+            radius: height / 2
+            color: root.softColor(edp.typed, 0.14)
+            border.width: 1
+            border.color: root.softColor(edp.typed, 0.35)
+            Text {
+              id: edpKind
+              anchors.centerIn: parent
+              text: root.eventKindLabel(edp.ev.kind || "")
+              color: edp.typed
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.caption
+              font.bold: true
+            }
+          }
+          Text {
+            anchors.verticalCenter: parent.verticalCenter
+            text: "\uf017  " + root.fmtFullDate(edp.ev.ts || 0)
+            color: root.dim2
+            font.family: root.contentFontFamily
+            font.pixelSize: Style.font.caption
+            font.features: { "tnum": 1 }
+          }
         }
         Text {
           width: edpBody.width
@@ -4161,13 +4745,8 @@ PanelWindow {
           wrapMode: Text.WordWrap
           color: root.fg
           font.family: root.contentFontFamily
-          font.pixelSize: Style.font.caption
-        }
-        Text {
-          text: root.fmtFullDate(edp.ev.ts || 0)
-          color: root.dim2
-          font.family: root.contentFontFamily
-          font.pixelSize: Style.font.caption
+          font.pixelSize: Style.font.body
+          font.bold: true
         }
         Text {
           visible: edp.loading
@@ -4220,17 +4799,20 @@ PanelWindow {
         // Six fixed-width pills overflowed the card and clipped their own labels
         // ("CPU TMP"/"GPU TMP"). Flow + label-driven width means they wrap and
         // stay legible at any count.
-        Flow {
+        Row {
+          id: edpPills
           visible: edp.ctxPills.length > 0
           width: edpBody.width
           spacing: Style.space(6)
           Repeater {
             model: edp.ctxPills
             delegate: Rectangle {
-              width: Math.max(Style.space(52), edpPillKey.implicitWidth + Style.space(18))
-              height: Style.space(34)
-              radius: Style.space(8)
-              color: root.accentSoft
+              width: (edpPills.width - edpPills.spacing * (edp.ctxPills.length - 1)) / Math.max(1, edp.ctxPills.length)
+              height: Style.space(42)
+              radius: Style.cornerRadius
+              color: root.softColor(root.fg, 0.035)
+              border.width: 1
+              border.color: root.softColor(root.fg, 0.07)
               Column {
                 anchors.centerIn: parent
                 spacing: Style.space(1)
@@ -4239,11 +4821,13 @@ PanelWindow {
                   text: modelData.v
                   color: root.fg
                   font.family: root.contentFontFamily
-                  font.pixelSize: Style.font.caption
+                  font.pixelSize: Style.font.body
                   font.bold: true
+                  font.features: { "tnum": 1 }
                 }
                 Text {
                   id: edpPillKey
+                  font.letterSpacing: 1
                   anchors.horizontalCenter: parent.horizontalCenter
                   text: modelData.k
                   color: root.dim2
@@ -4270,10 +4854,10 @@ PanelWindow {
           Rectangle {
             width: parent.width
             height: 1
-            color: Qt.rgba(root.dim2.r, root.dim2.g, root.dim2.b, 0.25)
+            color: root.softColor(root.fg, 0.07)
           }
           Text {
-            text: "PROCESSES AT " + root.fmtTime(edp.ev.ts || 0)
+            text: "TOP PROCESSES AT " + root.fmtTime(edp.ev.ts || 0)
             color: root.dim2
             font.family: root.contentFontFamily
             font.pixelSize: Style.font.caption
@@ -4295,17 +4879,36 @@ PanelWindow {
             id: evProc
             readonly property bool isEvApp: (modelData.name || "").toLowerCase() === (edp.ev.app || "").toLowerCase()
             width: edpBody.width - Style.space(2)
-            height: Style.space(19)
+            height: Style.space(26)
+            AppIcon {
+              id: evProcIcon
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+              width: Style.space(18)
+              name: modelData.name || ""
+            }
+            Text {
+              id: evProcCpu
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              text: (modelData.cpu !== undefined ? (Math.round(modelData.cpu * 10) / 10) + "%" : "")
+              color: evProc.isEvApp ? root.accent : root.dim1
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.caption
+              font.features: { "tnum": 1 }
+            }
             // One left-aligned label owns the row. This used to pair it with a
             // second Text pinned right ("17% CPU · 3963200") whose raw MB value
             // ran together into an unreadable block of digits; removing it lets
             // the name use the full width and simply elide.
             Text {
-              anchors.left: parent.left
-              anchors.right: parent.right
+              anchors.left: evProcIcon.right
+              anchors.leftMargin: Style.space(10)
+              anchors.right: evProcCpu.left
+              anchors.rightMargin: Style.space(8)
               anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
-              text: (evProc.isEvApp ? "\u25c9 " : "") + (modelData.name || "unknown")
+              text: modelData.name || "unknown"
               color: evProc.isEvApp ? root.accent : root.fg
               font.family: root.contentFontFamily
               font.pixelSize: Style.font.caption
@@ -4314,28 +4917,38 @@ PanelWindow {
             }
           }
         }
-        Row {
+        Rectangle { width: edpBody.width; height: 1; color: root.softColor(root.fg, 0.07) }
+        Flow {
+          width: edpBody.width
           spacing: Style.space(8)
           ActionChip {
-            visible: edp.hasApp
-            label: "Kill"
-            danger: true
-            onChosen: edp.kill(edp.ev.app)
+            height: Style.space(28); padX: Style.space(26)
+            label: "\uf00c  Clear event"
+            onChosen: root.clearEvent(edp.ev)
+          }
+          ActionChip {
+            height: Style.space(28); padX: Style.space(26)
+            label: "\uf002  Web search"
+            onChosen: root.openEventSearch(edp.ev)
           }
           ActionChip {
             visible: edp.hasApp && edp.ev.kind !== "user_disable"
-            label: "Disable"
+            height: Style.space(28); padX: Style.space(26)
+            label: "\uf05e  Disable"
             onChosen: edp.disable(edp.ev.app)
           }
           ActionChip {
             visible: edp.hasApp && edp.ev.kind === "user_disable"
-            label: "Enable"
+            height: Style.space(28); padX: Style.space(26)
+            label: "\uf00c  Enable"
             onChosen: edp.enable(edp.ev.app)
           }
           ActionChip {
-            visible: true
-            label: "Web Search"
-            onChosen: root.openEventSearch(edp.ev)
+            visible: edp.hasApp
+            height: Style.space(28); padX: Style.space(26)
+            label: "\uf011  Kill"
+            danger: true
+            onChosen: edp.kill(edp.ev.app)
           }
         }
       }
@@ -4380,7 +4993,7 @@ PanelWindow {
     height: {
       var head = dpDesc.y + dpDesc.height + Style.space(14)
       var body = dpScroll.contentHeight
-      var chips = Style.space(44)
+      var chips = Style.space(58)
       var want = head + body + chips
       return maxPanelHeight > 0 ? Math.min(want, maxPanelHeight) : want
     }
@@ -4388,27 +5001,29 @@ PanelWindow {
     function binaryPath() {
       if (!dp.app) return ""
       var parts = []
-      if (dp.app.exe) parts.push("exe: " + dp.app.exe)
-      if (dp.app.pkg) parts.push("pkg: " + dp.app.pkg)
-      return parts.join("   ·   ")
+      if (dp.app.exe) parts.push("\uf120  " + dp.app.exe)
+      if (dp.app.pkg) parts.push("\uf187  " + dp.app.pkg)
+      return parts.join("     ")
     }
     function statEntries() {
       if (!dp.stats) return []
       var s = dp.stats
       function r(x) { return Math.round(x * 10) / 10 }
+      function mem(mb) { return mb >= 1024 ? { v: r(mb / 1024), u: "GB" } : { v: r(mb), u: "MB" } }
+      var io = root.fmtRate(s.max_io_kbs || 0)
+      var pm = mem(s.max_mem_mb || 0), am = mem(s.avg_mem_mb || 0)
       return [
-        { k: "PEAK CPU", v: r(s.max_cpu) + " %" },
-        { k: "AVG CPU", v: r(s.avg_cpu) + " %" },
-        { k: "PEAK MEM", v: r(s.max_mem_mb) + " MB" },
-        { k: "AVG MEM", v: r(s.avg_mem_mb) + " MB" },
-        { k: "PEAK GPU", v: r(s.max_gpu) + " %" },
-        { k: "PEAK I/O", v: root.fmtNetFull(s.max_io_kbs) }
+        { k: "CPU", v: r(s.max_cpu), u: "%", sub: "avg " + r(s.avg_cpu) + " %" },
+        { k: "MEMORY", v: pm.v, u: pm.u, sub: "avg " + am.v + " " + am.u },
+        { k: "GPU", v: r(s.max_gpu), u: "%", sub: "peak" },
+        { k: "DISK I/O", v: io.v, u: io.u, sub: "peak" }
       ]
     }
     function stampLine() {
       if (!dp.stats) return dp.statsBusy ? "Scanning tracked history…" : ""
-      function d(ts) { return new Date(ts * 1000).toLocaleDateString() }
-      return "Since first tracked: " + dp.stats.samples + " samples · " + d(dp.stats.first_ts) + " → " + d(dp.stats.last_ts)
+      function d(ts) { return Qt.formatDate(new Date(ts * 1000), "d MMM yyyy") }
+      var a = d(dp.stats.first_ts), b = d(dp.stats.last_ts)
+      return "Tracked " + (a === b ? "on " + a : "from " + a + " to " + b) + " · " + dp.stats.samples + " samples"
     }
     function cpuNote() {
       if (!dp.stats) return ""
@@ -4422,7 +5037,7 @@ PanelWindow {
         if (dp.netInfo.established) parts.push(dp.netInfo.established + " tcp connections")
         if (dp.netInfo.listening) parts.push(dp.netInfo.listening + " listening")
         if (dp.netInfo.udp) parts.push(dp.netInfo.udp + " udp")
-        return parts.length ? "Network: " + parts.join(" · ") : "Network: no open sockets"
+        return parts.length ? parts.join(" · ") : "No open network sockets"
       }
       return dp.netBusy ? "Scanning network sockets…" : ""
     }
@@ -4477,133 +5092,156 @@ PanelWindow {
       var s = dp.stats
       function r(x) { return Math.round(x * 10) / 10 }
       var arr = []
-      arr.push({ h: "PEAK CPU", d: "average across all cores — 100% means one core fully busy" })
-      arr.push({ h: "AVG CPU", d: "mean of the above across all tracked samples" })
-      arr.push({ h: "PEAK MEM", d: "largest resident RAM footprint in MB" })
-      arr.push({ h: "AVG MEM", d: "mean resident RAM footprint in MB" })
-      arr.push({ h: "PEAK GPU", d: "GPU utilization %, sampled while it was the top GPU process" })
-      arr.push({ h: "PEAK I/O", d: "highest disk throughput (read + write), auto-scaled KB/s → MB/s → GB/s" })
+      arr.push({ h: "CPU", d: "peak (large) and average (small); average across all cores — 100% means one core fully busy" })
+      arr.push({ h: "MEMORY", d: "largest and average resident RAM footprint" })
+      arr.push({ h: "GPU", d: "peak GPU utilization, sampled while it was the top GPU process" })
+      arr.push({ h: "DISK I/O", d: "highest disk throughput (read + write)" })
       arr.push({ h: "NET", d: "live TCP/UDP socket count for this app right now" })
       return arr
     }
 
+    RectangularShadow {
+      anchors.fill: dpBg
+      radius: dpBg.radius
+      offset.y: Style.space(8)
+      blur: Style.space(32)
+      spread: -Style.space(4)
+      color: Qt.rgba(0, 0, 0, 0.5)
+    }
     Rectangle {
+      id: dpBg
       anchors.fill: parent
-      radius: Style.space(12)
+      radius: Style.cornerRadius + Style.space(4)
       color: root.surface
       border.width: 1
-      border.color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.45)
+      border.color: root.softColor(root.fg, 0.10)
     }
 
-    // Header: monogram avatar + prominent name + trust badge, matching the
-      // row treatment so the panel reads as the same family.
-      Row {
-        id: dpHead
-        anchors.top: parent.top
-        anchors.topMargin: Style.space(14)
-        anchors.left: parent.left
-        anchors.leftMargin: Style.space(14)
-        anchors.right: parent.right
-        anchors.rightMargin: Style.space(16)
-        spacing: Style.space(10)
-        Rectangle {
-          anchors.verticalCenter: parent.verticalCenter
-          width: Style.space(34)
-          height: width
-          radius: width / 2
-          color: dp.app && dp.app.verified ? root.ok
-                                         : root.avatarColor((dp.app && dp.app.name) || "")
+    // Header: app icon, name + trust, and source / instance chips underneath.
+    AppIcon {
+      id: dpIcon
+      anchors.top: parent.top
+      anchors.topMargin: Style.space(18)
+      anchors.left: parent.left
+      anchors.leftMargin: Style.space(18)
+      width: Style.space(44)
+      name: (dp.app && dp.app.name) || ""
+      pkg: (dp.app && dp.app.pkg) || ""
+      exe: (dp.app && dp.app.exe) || ""
+    }
+    Row {
+      id: dpHead
+      anchors.top: dpIcon.top
+      anchors.topMargin: -Style.space(1)
+      anchors.left: dpIcon.right
+      anchors.leftMargin: Style.space(12)
+      anchors.right: dpCloseBtn.left
+      anchors.rightMargin: Style.space(8)
+      spacing: Style.space(8)
+      Text {
+        anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
+        text: (dp.app && dp.app.name) || ""
+        color: root.fg
+        font.family: root.contentFontFamily
+        font.pixelSize: Style.font.subtitle
+        font.bold: true
+        elide: Text.ElideRight
+        width: Math.min(implicitWidth, dpHead.width - Style.space(110))
+      }
+      Text {
+        anchors.verticalCenter: parent.verticalCenter
+        visible: !!(dp.app && dp.app.verified)
+        text: "\uf00c  Verified"
+        color: root.softColor(root.ok, 0.85)
+        font.family: root.contentFontFamily
+        font.pixelSize: Style.font.caption
+      }
+      Rectangle {
+        anchors.verticalCenter: parent.verticalCenter
+        visible: !!(dp.app && !dp.app.verified)
+        width: dpUnsText.implicitWidth + Style.space(14); height: Style.space(18); radius: height / 2
+        color: root.warnSoft
+        border.width: 1
+        border.color: root.softColor(root.warn, 0.45)
+        Text { id: dpUnsText; anchors.centerIn: parent; text: "\uf071  Unsigned"; color: root.warn; font.family: root.contentFontFamily; font.pixelSize: Style.font.caption }
+      }
+    }
+    Row {
+      id: dpMeta
+      anchors.top: dpHead.bottom
+      anchors.topMargin: Style.space(6)
+      anchors.left: dpHead.left
+      spacing: Style.space(6)
+      Repeater {
+        model: {
+          if (!dp.app) return []
+          var out = [{ t: (dp.app.source || "unknown"), c: root.dim1 }]
+          var n = dp.app.instances !== undefined ? dp.app.instances : (dp.app.pids ? dp.app.pids.length : 0)
+          out.push({ t: n > 0 ? (n + (n === 1 ? " instance" : " instances")) : "not running", c: n > 0 ? root.dim1 : root.dim2 })
+          if (dp.app.disabled) out.push({ t: "disabled", c: root.urgent })
+          var perms = dp.app.perms || []
+          for (var i = 0; i < perms.length; i++) out.push({ t: perms[i], c: root.urgent })
+          return out
+        }
+        delegate: Rectangle {
+          height: Style.space(18)
+          width: dpMetaText.implicitWidth + Style.space(14)
+          radius: height / 2
+          color: root.softColor(modelData.c, 0.10)
+          border.width: 1
+          border.color: root.softColor(modelData.c, 0.22)
           Text {
+            id: dpMetaText
             anchors.centerIn: parent
             textFormat: Text.PlainText
-            text: (dp.app && dp.app.name ? dp.app.name.charAt(0).toUpperCase() : "?")
-            color: root.onColor(dp.app && dp.app.verified ? root.ok
-                                                          : root.avatarColor((dp.app && dp.app.name) || ""))
-            font.family: root.contentFontFamily
-            font.pixelSize: Style.font.subtitle
-            font.bold: true
-          }
-        }
-        Text {
-          anchors.verticalCenter: parent.verticalCenter
-          textFormat: Text.PlainText
-          text: (dp.app && dp.app.name) || ""
-          color: root.fg
-          font.family: root.contentFontFamily
-          font.pixelSize: Style.font.heading
-          font.bold: true
-          elide: Text.ElideRight
-          width: Math.min(implicitWidth, dpHead.width - Style.space(160))
-        }
-        Rectangle {
-          anchors.verticalCenter: parent.verticalCenter
-          visible: dp.app && !dp.app.verified
-          width: Style.space(62); height: Style.space(18); radius: height / 2
-          color: root.warnSoft
-          border.width: 1
-          border.color: Qt.rgba(root.warn.r, root.warn.g, root.warn.b, 0.45)
-          Text { anchors.centerIn: parent; text: "Unsigned"; color: root.warn; font.family: root.contentFontFamily; font.pixelSize: Style.font.caption }
-        }
-        Rectangle {
-          anchors.verticalCenter: parent.verticalCenter
-          visible: dp.app && dp.app.verified
-          width: Style.space(72); height: Style.space(18); radius: height / 2
-          color: root.ok
-          border.width: 0
-          Text { anchors.centerIn: parent; text: "Verified"; color: root.onColor(root.ok); font.family: root.contentFontFamily; font.pixelSize: Style.font.caption; font.bold: true }
-        }
-        Rectangle {
-          anchors.verticalCenter: parent.verticalCenter
-          visible: !!(dp.app && dp.app.perms && dp.app.perms.length > 0)
-          width: Math.min(Style.space(120), Style.space(14) + dpPermText.implicitWidth)
-          height: Style.space(18); radius: height / 2
-          color: Qt.rgba(root.urgent.r, root.urgent.g, root.urgent.b, 0.10)
-          border.width: 1
-          border.color: Qt.rgba(root.urgent.r, root.urgent.g, root.urgent.b, 0.4)
-          Text {
-            id: dpPermText
-            anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: (dp.app && dp.app.perms ? dp.app.perms : []).join(", ")
-            color: root.urgent
+            text: modelData.t
+            color: modelData.c
             font.family: root.contentFontFamily
             font.pixelSize: Style.font.caption
-            elide: Text.ElideRight
           }
         }
       }
-
-    Text {
-      id: dpMeta
-      anchors.top: dpHead.bottom
-      anchors.topMargin: Style.space(8)
-      anchors.left: parent.left
-      anchors.leftMargin: Style.space(14)
+    }
+    // Close button, top-right.
+    Rectangle {
+      id: dpCloseBtn
+      anchors.top: parent.top
+      anchors.topMargin: Style.space(14)
       anchors.right: parent.right
       anchors.rightMargin: Style.space(14)
-      textFormat: Text.PlainText
-      text: (dp.app && dp.app.source || "unknown")
-          + "   ·   disabled: " + (dp.app && dp.app.disabled ? "yes" : "no")
-          + "   ·   instances: " + (dp.app ? (dp.app.instances !== undefined ? dp.app.instances : (dp.app.pids ? dp.app.pids.length : 0)) : 0)
-      color: root.dim2
-      font.family: root.contentFontFamily
-      font.pixelSize: Style.font.caption
-      elide: Text.ElideRight
+      width: Style.space(26); height: width; radius: width / 2
+      color: dpCloseMa.containsMouse ? root.softColor(root.fg, 0.10) : "transparent"
+      Text {
+        anchors.centerIn: parent
+        text: "\uf00d"
+        color: dpCloseMa.containsMouse ? root.fg : root.dim1
+        font.family: root.contentFontFamily
+        font.pixelSize: Style.font.body
+      }
+      MouseArea {
+        id: dpCloseMa
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onClicked: dp.close()
+      }
     }
     Text {
       id: dpDesc
-      anchors.top: dpMeta.bottom
-      anchors.topMargin: Style.space(6)
+      anchors.top: dpIcon.bottom
+      anchors.topMargin: Style.space(14)
       anchors.left: parent.left
-      anchors.leftMargin: Style.space(14)
+      anchors.leftMargin: Style.space(18)
       anchors.right: parent.right
-      anchors.rightMargin: Style.space(14)
+      anchors.rightMargin: Style.space(18)
       textFormat: Text.PlainText
       text: (dp.app && dp.app.desc && dp.app.desc.trim() !== "")
         ? dp.app.desc
         : ((dp.app && dp.app.exe) ? ("Binary: " + dp.app.exe + " — no description available.")
                                   : "No description available for this binary.")
-      color: root.dim1
+      color: root.fg
+      opacity: 0.85
       font.family: root.contentFontFamily
       font.pixelSize: Style.font.body
       wrapMode: Text.WordWrap
@@ -4615,13 +5253,13 @@ PanelWindow {
       anchors.top: dpDesc.bottom
       anchors.topMargin: Style.space(14)
       anchors.left: parent.left
-      anchors.leftMargin: Style.space(14)
+      anchors.leftMargin: Style.space(18)
       anchors.right: parent.right
-      anchors.rightMargin: Style.space(14)
+      anchors.rightMargin: Style.space(18)
       // Sized to its content (bounded by the space left after the header and
       // the action chips) so the panel can hug its content; overflow scrolls.
       height: Math.max(0, Math.min(dpScroll.contentHeight,
-                                   dp.height - (dpDesc.y + dpDesc.height + Style.space(14)) - Style.space(46)))
+                                   dp.height - (dpDesc.y + dpDesc.height + Style.space(14)) - Style.space(60)))
       clip: true
       contentWidth: width
       contentHeight: dpInfo.implicitHeight
@@ -4637,50 +5275,77 @@ PanelWindow {
         visible: dp.binaryPath() !== ""
         textFormat: Text.PlainText
         text: dp.binaryPath()
-        color: root.dim2
+        color: root.dim1
         font.family: root.contentFontFamily
         font.pixelSize: Style.font.caption
         elide: Text.ElideRight
       }
 
-      // Flat stat tiles, AppControl-style: no border, no fill at rest — a quiet
-      // uppercase label over a large figure, separated by whitespace alone.
-      Flow {
-        id: dpStatsFlow
+      // Four stat tiles: peak value large, average / qualifier underneath.
+      Row {
+        id: dpStatsRow
         width: parent.width
-        spacing: Style.space(10)
+        visible: dp.statEntries().length > 0
+        spacing: Style.space(8)
         Repeater {
           model: dp.statEntries()
-          delegate: Item {
-            width: (dpStatsFlow.width - Style.space(10)) / 2
-            height: Style.space(38)
-            Text {
-              id: dpStatKey
-              anchors.top: parent.top
+          delegate: Rectangle {
+            width: (dpStatsRow.width - dpStatsRow.spacing * 3) / 4
+            height: Style.space(64)
+            radius: Style.cornerRadius
+            color: root.softColor(root.fg, 0.035)
+            border.width: 1
+            border.color: root.softColor(root.fg, 0.07)
+            Column {
               anchors.left: parent.left
+              anchors.leftMargin: Style.space(10)
               anchors.right: parent.right
-              text: modelData.k
-              color: root.dim2
-              font.family: root.contentFontFamily
-              font.pixelSize: Style.font.caption
-              font.letterSpacing: 1
-              font.bold: true
-              elide: Text.ElideRight
-            }
-            Text {
-              anchors.top: dpStatKey.bottom
-              anchors.topMargin: Style.space(2)
-              anchors.left: parent.left
-              anchors.right: parent.right
-              text: modelData.v
-              color: root.fg
-              font.family: root.contentFontFamily
-              font.pixelSize: Style.font.heading
-              font.bold: true
-              elide: Text.ElideRight
+              anchors.rightMargin: Style.space(8)
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(2)
+              Text {
+                text: modelData.k
+                color: root.dim2
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.caption * 0.9
+                font.letterSpacing: 1
+                font.bold: true
+              }
+              Row {
+                spacing: Style.space(3)
+                Text {
+                  text: modelData.v
+                  color: root.fg
+                  font.family: root.contentFontFamily
+                  font.pixelSize: Style.font.title * 1.1
+                  font.bold: true
+                  font.features: { "tnum": 1 }
+                }
+                Text {
+                  anchors.baseline: parent.children[0].baseline
+                  text: modelData.u
+                  color: root.dim2
+                  font.family: root.contentFontFamily
+                  font.pixelSize: Style.font.caption
+                }
+              }
+              Text {
+                text: modelData.sub
+                color: root.dim2
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.caption * 0.9
+                font.features: { "tnum": 1 }
+              }
             }
           }
         }
+      }
+      Text {
+        visible: dp.statsBusy && !dp.stats
+        text: "Scanning tracked history…"
+        color: root.dim2
+        font.family: root.contentFontFamily
+        font.pixelSize: Style.font.caption
       }
 
       // Per-app CPU trend. Sits directly under the stat tiles so the headline
@@ -4688,15 +5353,21 @@ PanelWindow {
       // across the tracked window cpu is non-zero for every app, while mem/gpu/
       // io have data for only a minority, so charting them would mostly draw a
       // flat zero line and imply "idle" rather than "not collected".
-      Item {
+      Rectangle {
         width: parent.width
-        height: Style.space(74)
+        height: Style.space(112)
         visible: dp.trendSeries().length >= 2
+        radius: Style.cornerRadius
+        color: root.softColor(root.fg, 0.035)
+        border.width: 1
+        border.color: root.softColor(root.fg, 0.07)
 
         Text {
           id: dpTrendLabel
           anchors.top: parent.top
+          anchors.topMargin: Style.space(10)
           anchors.left: parent.left
+          anchors.leftMargin: Style.space(12)
           text: "CPU TREND"
           color: root.dim2
           font.family: root.contentFontFamily
@@ -4707,6 +5378,7 @@ PanelWindow {
         Text {
           anchors.top: dpTrendLabel.top
           anchors.right: parent.right
+          anchors.rightMargin: Style.space(12)
           text: dp.trendSummary()
           color: root.dim1
           font.family: root.contentFontFamily
@@ -4717,10 +5389,13 @@ PanelWindow {
         Canvas {
           id: dpTrend
           anchors.top: dpTrendLabel.bottom
-          anchors.topMargin: Style.space(6)
+          anchors.topMargin: Style.space(8)
           anchors.left: parent.left
+          anchors.leftMargin: Style.space(12)
           anchors.right: parent.right
+          anchors.rightMargin: Style.space(12)
           anchors.bottom: parent.bottom
+          anchors.bottomMargin: Style.space(10)
           // Re-read the series on a timer rather than binding it: trendSeries()
           // is a function over sample.snaps, and function calls are not tracked
           // as dependencies, so a binding would freeze. sampleProc refreshes
@@ -4782,12 +5457,17 @@ PanelWindow {
             // must break BOTH the fill and the stroke — otherwise a chord is
             // drawn straight across a minute the app wasn't running, implying
             // data that was never collected.
+            var gaps = []
+            for (var gi = 1; gi < pts.length; gi++) gaps.push(pts[gi].ts - pts[gi - 1].ts)
+            gaps.sort(function(a, b) { return a - b })
+            var medGap = gaps.length ? gaps[Math.floor(gaps.length / 2)] : 60
+            var maxGap = Math.max(90, medGap * 2.5)
             var runs = []
             var cur = []
             for (var i = 0; i < pts.length; i++) {
               if (cur.length === 0) { cur.push(pts[i]); continue }
-              var gap = pts[i].ts - pts[cur.length - 1].ts
-              if (gap > 90) { runs.push(cur); cur = [pts[i]] }   // >90s == a skipped minute
+              var gap = pts[i].ts - cur[cur.length - 1].ts
+              if (gap > maxGap) { runs.push(cur); cur = [pts[i]] }
               else cur.push(pts[i])
             }
             if (cur.length) runs.push(cur)
@@ -4797,8 +5477,8 @@ PanelWindow {
               return topPad + plotH - Math.max(0, Math.min(yMax, p.v)) / yMax * plotH
             }
 
-            var grad = ctx.createLinearGradient(0, topPad, 0, topPad + plotH)
-            grad.addColorStop(0, Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.26))
+            var grad = ctx.createLinearGradient(0, yOf({ v: mx }), 0, topPad + plotH)
+            grad.addColorStop(0, Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.30))
             grad.addColorStop(1, Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.0))
 
             // Filled area under the curve, one closed path per run so the fill
@@ -4818,7 +5498,7 @@ PanelWindow {
 
             // Crisp 2px line on top, one stroke per run.
             ctx.strokeStyle = root.accent
-            ctx.lineWidth = 2
+            ctx.lineWidth = 1.75
             ctx.lineJoin = "round"
             ctx.lineCap = "round"
             for (var s2 = 0; s2 < runs.length; s2++) {
@@ -4861,24 +5541,27 @@ PanelWindow {
         }
       }
 
-      Text {
+      Column {
         width: parent.width
-        visible: dp.stampLine() !== ""
-        text: dp.stampLine()
-        color: root.dim2
-        font.family: root.contentFontFamily
-        font.pixelSize: Style.font.caption
-        elide: Text.ElideRight
-      }
-
-      Text {
-        width: parent.width
-        visible: dp.netLine() !== ""
-        text: dp.netLine()
-        color: root.dim1
-        font.family: root.contentFontFamily
-        font.pixelSize: Style.font.caption
-        elide: Text.ElideRight
+        spacing: Style.space(6)
+        Text {
+          width: parent.width
+          visible: dp.stats !== null
+          text: "\uf017  " + dp.stampLine()
+          color: root.dim2
+          font.family: root.contentFontFamily
+          font.pixelSize: Style.font.caption
+          elide: Text.ElideRight
+        }
+        Text {
+          width: parent.width
+          visible: dp.netLine() !== ""
+          text: "\uf0ac  " + dp.netLine()
+          color: root.dim2
+          font.family: root.contentFontFamily
+          font.pixelSize: Style.font.caption
+          elide: Text.ElideRight
+        }
       }
 
       Column {
@@ -4889,10 +5572,13 @@ PanelWindow {
         Rectangle {
           id: procHeader
           width: parent.width
-          height: Style.space(22)
-          radius: Style.space(11)
-          color: Qt.rgba(root.dim2.r, root.dim2.g, root.dim2.b, 0.10)
+          height: Style.space(32)
+          radius: Style.cornerRadius
+          color: procHdrMa.containsMouse ? root.softColor(root.fg, 0.06) : root.softColor(root.fg, 0.035)
+          border.width: 1
+          border.color: root.softColor(root.fg, 0.07)
           MouseArea {
+            id: procHdrMa
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
@@ -4905,11 +5591,11 @@ PanelWindow {
             }
             Text {
               anchors.left: parent.left
-              anchors.leftMargin: Style.space(8)
+              anchors.leftMargin: Style.space(12)
               anchors.verticalCenter: parent.verticalCenter
-              text: (dp.procOpen ? "\uf078  " : "\uf054  ")
-                  + "Running processes (" + root.procDetail.length + ")"
-              color: root.dim1
+              text: (dp.procOpen ? "\uf078   " : "\uf054   ")
+                  + "Running processes  ·  " + root.procDetail.length
+              color: root.fg
               font.family: root.contentFontFamily
               font.pixelSize: Style.font.caption
               font.bold: true
@@ -4947,8 +5633,8 @@ PanelWindow {
               preventStealing: true
               // Click reveals the binary with the desktop's default handler.
               onClicked: {
-                if (dp.procOpenPath(modelData) !== "") {
-                  root.revealPath(dp.procOpenPath(modelData))
+                if (root.procOpenPath(modelData) !== "") {
+                  root.revealPath(root.procOpenPath(modelData))
                   dp.lastRevealed = modelData.pid
                   revealTimer.restart()
                 }
@@ -5068,11 +5754,11 @@ PanelWindow {
                 text: modelData.cmdline
                 // Tints and underlines on hover so the row reads as clickable
                 // (clicking opens this binary with the desktop default handler).
-                color: dpProcHover.containsMouse && dpProcOpenPath(modelData) !== ""
+                color: dpProcHover.containsMouse && root.procOpenPath(modelData) !== ""
                        ? root.accent : root.dim2
                 font.family: root.contentFontFamily
                 font.pixelSize: Style.font.caption
-                font.underline: dpProcHover.containsMouse && dpProcOpenPath(modelData) !== ""
+                font.underline: dpProcHover.containsMouse && root.procOpenPath(modelData) !== ""
                 elide: Text.ElideRight
               }
 
@@ -5081,7 +5767,7 @@ PanelWindow {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 visible: dp.lastRevealed === modelData.pid
-                         && dpProcOpenPath(modelData) !== ""
+                         && root.procOpenPath(modelData) !== ""
                 text: "\uf00c  Opened"
                 color: root.ok
                 font.family: root.contentFontFamily
@@ -5141,12 +5827,12 @@ PanelWindow {
       // until asked for — it used to occupy roughly half the panel.
       Rectangle {
         width: parent.width
-        height: Style.space(24)
-        radius: Style.space(12)
+        height: Style.space(32)
+        radius: Style.cornerRadius
         visible: dp.statLegend().length > 0
-        color: legendHover.containsMouse
-               ? Qt.rgba(root.dim2.r, root.dim2.g, root.dim2.b, 0.14)
-               : "transparent"
+        color: legendHover.containsMouse ? root.softColor(root.fg, 0.06) : root.softColor(root.fg, 0.035)
+        border.width: 1
+        border.color: root.softColor(root.fg, 0.07)
         Behavior on color { ColorAnimation { duration: 60 } }
         MouseArea {
           id: legendHover
@@ -5162,18 +5848,18 @@ PanelWindow {
         Row {
           id: legendToggle
           anchors.left: parent.left
-          anchors.leftMargin: Style.space(8)
+          anchors.leftMargin: Style.space(12)
           anchors.verticalCenter: parent.verticalCenter
           spacing: Style.space(6)
           Text {
-            text: dp.legendOpen ? "\uf078  " : "\uf054  "
-            color: root.dim2
+            text: dp.legendOpen ? "\uf078 " : "\uf054 "
+            color: root.dim1
             font.family: root.contentFontFamily
             font.pixelSize: Style.font.caption
           }
           Text {
             text: "How to read the values"
-            color: root.dim1
+            color: root.fg
             font.family: root.contentFontFamily
             font.pixelSize: Style.font.caption
             font.bold: true
@@ -5184,6 +5870,7 @@ PanelWindow {
         model: dp.legendOpen ? dp.statLegend() : []
         delegate: Row {
           width: parent.width
+          leftPadding: Style.space(12)
           spacing: Style.space(6)
           Text {
             width: Style.space(82)
@@ -5205,27 +5892,36 @@ PanelWindow {
       }
     }
   }
+    Rectangle {
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.bottom: parent.bottom
+      anchors.bottomMargin: Style.space(52)
+      height: 1
+      color: root.softColor(root.fg, 0.07)
+    }
     Row {
       id: dpChips
       anchors.bottom: parent.bottom
-      anchors.bottomMargin: Style.space(10)
-      anchors.left: parent.left
-      anchors.leftMargin: Style.space(12)
-      spacing: Style.space(6)
+      anchors.bottomMargin: Style.space(12)
+      anchors.right: parent.right
+      anchors.rightMargin: Style.space(16)
+      spacing: Style.space(8)
       ActionChip {
-        visible: !!(dp.app && dp.app.pids && dp.app.pids.length > 0)
-        label: "Terminate"
-        danger: true
-        onChosen: { dp.kill(dp.app.name); dp.close() }
-      }
-      ActionChip {
-        label: (dp.app && dp.app.disabled) ? "Enable" : "Disable"
+        height: Style.space(28); padX: Style.space(26)
+        label: (dp.app && dp.app.disabled) ? "\uf00c  Enable" : "\uf05e  Disable"
         onChosen: {
           if (dp.app && dp.app.disabled) dp.enable(dp.app.name)
           else dp.disable(dp.app.name)
         }
       }
-      ActionChip { label: "Close"; onChosen: dp.close() }
+      ActionChip {
+        visible: !!(dp.app && dp.app.pids && dp.app.pids.length > 0)
+        height: Style.space(28); padX: Style.space(26)
+        label: "\uf011  Terminate"
+        danger: true
+        onChosen: { dp.kill(dp.app.name); dp.close() }
+      }
     }
   }
 
@@ -5355,6 +6051,8 @@ PanelWindow {
     property int instances: 1
     property bool disabled: false
     property var sparks: []
+    property string pkg: ""
+    property string exe: ""
     property bool critical: cpu > 80
     property bool hovered: false
     // AppControl's secondary line, fed from the same snapshot fields the apps
@@ -5395,24 +6093,15 @@ PanelWindow {
     }
     // Monogram avatar, matching AppRow, so the process list and the app list read
       // as the same family of rows.
-      Rectangle {
+      AppIcon {
         id: prAvatar
         anchors.left: parent.left
         anchors.leftMargin: Style.space(8)
         anchors.verticalCenter: parent.verticalCenter
-        width: root.rowAvatarSize
-        height: width
-        radius: width / 2
-        color: pr.verified ? root.ok : root.avatarColor(pr.name)
-        Text {
-          anchors.centerIn: parent
-          textFormat: Text.PlainText
-          text: pr.name.length > 0 ? pr.name.charAt(0).toUpperCase() : "?"
-          color: root.onColor(pr.verified ? root.ok : root.avatarColor(pr.name))
-          font.family: root.contentFontFamily
-          font.pixelSize: Style.font.bodySmall
-          font.bold: true
-        }
+        name: pr.name
+        pkg: pr.pkg
+        exe: pr.exe
+        kernel: pr.publisher === "Linux kernel"
       }
 
       // Two-tone hierarchy, AppControl-style: bold name with a muted secondary
@@ -5487,18 +6176,19 @@ PanelWindow {
         width: pr.verified ? root.trustChipW : 0
         height: root.trustChipH
         radius: root.trustChipR
-        // Solid, high-contrast green so the trusted state stays legible even
-        // when the row itself is tinted red for high CPU.
-        color: root.ok
+        // Verified is the normal case, so it is quiet: a small check and the
+        // word in a muted tone. Colour is kept for the exceptions (Unsigned).
+        color: "transparent"
         border.width: 0
         Text {
           id: prVerTxt
-          anchors.centerIn: parent
-          text: "\uf058  Verified"
-          color: root.onColor(root.ok)
+          anchors.left: parent.left
+          anchors.leftMargin: Style.space(6)
+          anchors.verticalCenter: parent.verticalCenter
+          text: "\uf00c  Verified"
+          color: root.softColor(root.ok, 0.75)
           font.family: root.contentFontFamily
           font.pixelSize: Style.font.caption
-          font.bold: true
         }
       }
       Rectangle {
@@ -5581,9 +6271,11 @@ PanelWindow {
       anchors.verticalCenter: parent.verticalCenter
       width: root.colWidth("net")
       horizontalAlignment: Text.AlignHCenter
-      text: root.fmtNet(pr.net >= 0 ? pr.net
-          : (root.sample.net_rx_kbs || 0) + (root.sample.net_tx_kbs || 0))
-      color: root.dim1
+      // Per-process transfer when known; a dash otherwise (the system-wide
+      // total repeated on every row said nothing about the process).
+      text: pr.net >= 1 ? root.fmtNet(pr.net) : "\u2013"
+      color: root.cellColor(pr.net >= 1 ? 1 : 0)
+      font.features: { "tnum": 1 }
       font.family: root.contentFontFamily
       font.pixelSize: Style.font.caption
     }
@@ -5593,8 +6285,9 @@ PanelWindow {
       anchors.verticalCenter: parent.verticalCenter
       width: root.colWidth("disk")
       horizontalAlignment: Text.AlignHCenter
-      text: root.fmtNet(pr.io)
-      color: root.dim1
+      text: Math.round(pr.io) > 0 ? root.fmtNet(pr.io) : "\u2013"
+      color: root.cellColor(Math.round(pr.io))
+      font.features: { "tnum": 1 }
       font.family: root.contentFontFamily
       font.pixelSize: Style.font.caption
     }
@@ -5604,8 +6297,9 @@ PanelWindow {
       anchors.verticalCenter: parent.verticalCenter
       width: root.colWidth("gpu")
       horizontalAlignment: Text.AlignHCenter
-      text: Math.round(pr.gpu) + "%"
-      color: root.dim1
+      text: Math.round(pr.gpu) > 0 ? Math.round(pr.gpu) + "%" : "\u2013"
+      color: root.cellColor(Math.round(pr.gpu))
+      font.features: { "tnum": 1 }
       font.family: root.contentFontFamily
       font.pixelSize: Style.font.caption
     }
@@ -5615,8 +6309,9 @@ PanelWindow {
       anchors.verticalCenter: parent.verticalCenter
       width: root.colWidth("mem")
       horizontalAlignment: Text.AlignHCenter
-      text: Math.round(pr.mem) + "%"
-      color: root.dim1
+      text: Math.round(pr.mem) > 0 ? Math.round(pr.mem) + "%" : "\u2013"
+      color: root.cellColor(Math.round(pr.mem))
+      font.features: { "tnum": 1 }
       font.family: root.contentFontFamily
       font.pixelSize: Style.font.caption
     }
@@ -5636,6 +6331,48 @@ PanelWindow {
         color: pr.critical ? root.urgent : root.fg
         font.family: root.contentFontFamily
         font.pixelSize: Style.font.caption
+        font.bold: true
+      }
+    }
+  }
+
+  // App icon from the icon theme / desktop entry; falls back to a neutral
+  // monogram tile (kernel threads get a chip glyph) instead of a random hue.
+  component AppIcon: Item {
+    id: ai
+    property string name: ""
+    property string pkg: ""
+    property string exe: ""
+    property bool kernel: false
+    width: root.rowAvatarSize
+    height: width
+    readonly property string src: ai.kernel ? "" : root.iconFor(ai.name, ai.pkg, ai.exe)
+    Image {
+      id: aiImg
+      anchors.fill: parent
+      source: ai.src
+      fillMode: Image.PreserveAspectFit
+      asynchronous: true
+      smooth: true
+      mipmap: true
+      sourceSize.width: Math.round(width * Screen.devicePixelRatio)
+      sourceSize.height: Math.round(height * Screen.devicePixelRatio)
+      visible: ai.src !== "" && status === Image.Ready
+    }
+    Rectangle {
+      visible: !aiImg.visible
+      anchors.fill: parent
+      radius: Math.round(width * 0.28)
+      color: root.softColor(root.fg, 0.07)
+      border.width: 1
+      border.color: root.softColor(root.fg, 0.10)
+      Text {
+        anchors.centerIn: parent
+        textFormat: Text.PlainText
+        text: ai.kernel ? "\uf2db" : (ai.name.length > 0 ? ai.name.replace(/^[^A-Za-z0-9]+/, "").charAt(0).toUpperCase() : "?")
+        color: root.dim1
+        font.family: root.contentFontFamily
+        font.pixelSize: Style.font.bodySmall
         font.bold: true
       }
     }
@@ -5884,21 +6621,27 @@ PanelWindow {
         yMax = Math.max(10, mx * 1.15)
       }
 
-      ctx.strokeStyle = Qt.rgba(root.dim1.r, root.dim1.g, root.dim1.b, 0.09)
+      // Gridlines: hairline dashes, baseline solid; the top label carries the unit.
       ctx.lineWidth = 1
       var steps = 4
       for (var gi = 0; gi <= steps; gi++) {
         var gv = yMax * gi / steps
         var gy = topPad + plotH - gv / yMax * plotH
+        ctx.strokeStyle = Qt.rgba(root.dim1.r, root.dim1.g, root.dim1.b, gi === 0 ? 0.16 : 0.07)
+        if (ctx.setLineDash) ctx.setLineDash(gi === 0 ? [] : [3, 4])
         ctx.beginPath()
         ctx.moveTo(leftPad, gy + 0.5)
         ctx.lineTo(w - rightPad, gy + 0.5)
         ctx.stroke()
-        ctx.fillStyle = root.dim2
-        ctx.font = "9px " + root.contentFontFamily
+        ctx.fillStyle = Qt.rgba(root.dim2.r, root.dim2.g, root.dim2.b, 0.9)
+        ctx.font = "10px " + root.contentFontFamily
         ctx.textAlign = "right"
-        ctx.fillText(gv < 10 ? ("" + (gv % 1 !== 0 ? gv.toFixed(1) : Math.round(gv))) : ("" + Math.round(gv)), w - rightPad - 2, gy - 2)
+        var gl = gv < 10 ? ("" + (gv % 1 !== 0 ? gv.toFixed(1) : Math.round(gv))) : ("" + Math.round(gv))
+        if (gi === steps && hg.unit) gl += " " + hg.unit
+        // Top label sits just under its line so it is never clipped.
+        if (gi > 0) ctx.fillText(gl, w - rightPad - 2, gi === steps ? gy + 11 : gy - 3)
       }
+      if (ctx.setLineDash) ctx.setLineDash([])
 
       ctx.fillStyle = root.dim2
       ctx.textAlign = "center"
@@ -5934,8 +6677,14 @@ PanelWindow {
       ctx.lineTo(lastFillX, topPad + plotH)
       ctx.lineTo(leftPad, topPad + plotH)
       ctx.closePath()
-      var grad = ctx.createLinearGradient(0, topPad, 0, topPad + plotH)
-      grad.addColorStop(0, Qt.rgba(hg.lineColor.r, hg.lineColor.g, hg.lineColor.b, 0.18))
+      // Gradient spans from the curve's highest point to the baseline, so
+      // the fill is visible however low the data sits in the plot.
+      var peakV = 0
+      for (var pk = 0; pk < hg.pts.length; pk++) if (hg.pts[pk].v > peakV) peakV = hg.pts[pk].v
+      var peakY = topPad + plotH - Math.max(0, Math.min(yMax, peakV)) / yMax * plotH
+      var grad = ctx.createLinearGradient(0, peakY, 0, topPad + plotH)
+      grad.addColorStop(0, Qt.rgba(hg.lineColor.r, hg.lineColor.g, hg.lineColor.b, 0.34))
+      grad.addColorStop(0.6, Qt.rgba(hg.lineColor.r, hg.lineColor.g, hg.lineColor.b, 0.08))
       grad.addColorStop(1, Qt.rgba(hg.lineColor.r, hg.lineColor.g, hg.lineColor.b, 0.0))
       ctx.fillStyle = grad
       ctx.fill()
@@ -5951,10 +6700,44 @@ PanelWindow {
         else ctx.lineTo(lX, lY)
       }
       ctx.strokeStyle = hg.lineColor
-      ctx.lineWidth = 2
+      ctx.lineWidth = 1.75
       ctx.lineJoin = "round"
       ctx.lineCap = "round"
       ctx.stroke()
+
+      // Hover crosshair: dashed vertical guide + a ringed dot on the curve at
+      // the nearest sample (the value bubble is drawn by the hover tooltip).
+      if (hg.hoverPointerX >= leftPad && hg.hoverPointerX <= w - rightPad && hg.dragStart < 0) {
+        var hT = sT + (hg.hoverPointerX - leftPad) / plotW * spanT
+        var hb = null, hd = 1e18
+        for (var hi = 0; hi < hg.pts.length; hi++) {
+          var hdd = Math.abs(hg.pts[hi].ts - hT)
+          if (hdd < hd) { hd = hdd; hb = hg.pts[hi] }
+        }
+        if (hb) {
+          var hX = leftPad + (hb.ts - sT) / spanT * plotW
+          var hY = topPad + plotH - Math.max(0, Math.min(yMax, hb.v)) / yMax * plotH
+          ctx.strokeStyle = Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.22)
+          ctx.lineWidth = 1
+          if (ctx.setLineDash) ctx.setLineDash([2, 3])
+          ctx.beginPath()
+          ctx.moveTo(Math.round(hX) + 0.5, topPad)
+          ctx.lineTo(Math.round(hX) + 0.5, topPad + plotH)
+          ctx.stroke()
+          if (ctx.setLineDash) ctx.setLineDash([])
+          ctx.beginPath()
+          ctx.arc(hX, hY, 6, 0, Math.PI * 2)
+          ctx.fillStyle = Qt.rgba(hg.lineColor.r, hg.lineColor.g, hg.lineColor.b, 0.22)
+          ctx.fill()
+          ctx.beginPath()
+          ctx.arc(hX, hY, 3.2, 0, Math.PI * 2)
+          ctx.fillStyle = hg.lineColor
+          ctx.fill()
+          ctx.lineWidth = 1.5
+          ctx.strokeStyle = root.surface
+          ctx.stroke()
+        }
+      }
 
       // Spike highlight: any span whose values cross the danger threshold is
       // re-stroked in the danger color (segments, not a second series).
@@ -6114,6 +6897,7 @@ PanelWindow {
     property real dragCur: -1
     property bool dragMoved: false
     property real hoverPointerX: -1
+    onHoverPointerXChanged: requestPaint()
     // Reset pill bounds (updated during paint when zoomed)
     property real pillX: -1
     property real pillY: -1
@@ -6475,51 +7259,164 @@ PanelWindow {
 
   // Thin CPU/GPU temperature readout that shares the main graph's time domain,
   // so scrubbing/zooming the chart re-scopes it automatically via graph.domStart/domEnd.
-  component TemperatureStrip: Canvas {
+  // CPU / GPU temperature strip under the main chart. Each sensor has its
+  // own colour, and a legend chip shows its latest reading so the values are
+  // readable at a glance; the scale (min–max) sits on the right.
+  component TemperatureStrip: Item {
     id: ts
     property var pts: []
     property real domainStart: -1
     property real domainEnd: -1
-    onPtsChanged: requestPaint()
-    onDomainStartChanged: requestPaint()
-    onDomainEndChanged: requestPaint()
-    onWidthChanged: requestPaint()
+    readonly property color cpuColor: root.accent
+    readonly property color gpuColor: root.warn
+    readonly property var last: ts.pts.length ? ts.pts[ts.pts.length - 1] : null
+    readonly property bool hasGpu: {
+      for (var i = 0; i < ts.pts.length; i++) if (ts.pts[i].gtemp > 0) return true
+      return false
+    }
+    property real minT: 0
+    property real maxT: 0
+    onPtsChanged: tsCanvas.requestPaint()
+    onDomainStartChanged: tsCanvas.requestPaint()
+    onDomainEndChanged: tsCanvas.requestPaint()
+    onWidthChanged: tsCanvas.requestPaint()
 
-    onPaint: {
-      var ctx = getContext("2d")
-      ctx.reset()
-      if (ts.pts.length < 2 || ts.domainEnd <= ts.domainStart) return
-      var leftPad = 8, rightPad = 8
-      var plotW = width - leftPad - rightPad
-      var minT = 1e9, maxT = -1e9
-      for (var i = 0; i < ts.pts.length; i++) {
-        minT = Math.min(minT, ts.pts[i].ctemp, ts.pts[i].gtemp)
-        maxT = Math.max(maxT, ts.pts[i].ctemp, ts.pts[i].gtemp)
-      }
-      if (maxT <= minT) { minT -= 1; maxT += 1 }
-      var spanT = ts.domainEnd - ts.domainStart
-
-      function drawLine(key, color) {
-        ctx.beginPath()
-        var started = false
+    Canvas {
+      id: tsCanvas
+      anchors.left: parent.left
+      anchors.right: parent.right
+      anchors.bottom: parent.bottom
+      height: parent.height - Style.space(20)
+      onPaint: {
+        var ctx = getContext("2d")
+        ctx.reset()
+        if (ts.pts.length < 2 || ts.domainEnd <= ts.domainStart) return
+        var leftPad = 8, rightPad = 8, topPad = 4, botPad = 4
+        var plotW = width - leftPad - rightPad
+        var plotH = height - topPad - botPad
+        // Scale from the 3rd–100th percentile so a few stray low readings
+        // (e.g. a wrong sensor before a fix) can't flatten the whole strip;
+        // anything below the floor is drawn on the bottom edge.
+        var vals = []
         for (var i = 0; i < ts.pts.length; i++) {
-          var p = ts.pts[i]
-          var x = leftPad + (p.ts - ts.domainStart) / spanT * plotW
-          var y = height - 2 - (p[key] - minT) / (maxT - minT) * (height - 4)
-          if (!started) { ctx.moveTo(x, y); started = true } else ctx.lineTo(x, y)
+          if (ts.pts[i].ctemp > 0) vals.push(ts.pts[i].ctemp)
+          if (ts.pts[i].gtemp > 0) vals.push(ts.pts[i].gtemp)
         }
-        ctx.strokeStyle = color
-        ctx.lineWidth = 1.5
-        ctx.stroke()
-      }
-      drawLine("ctemp", root.accent)
-      drawLine("gtemp", Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.5))
+        if (vals.length < 2) return
+        vals.sort(function(a, b) { return a - b })
+        var minT = vals[Math.floor(vals.length * 0.03)]
+        var maxT = vals[vals.length - 1]
+        if (maxT - minT < 4) { var mid = (maxT + minT) / 2; minT = mid - 2; maxT = mid + 2 }
+        ts.minT = minT; ts.maxT = maxT
+        var spanT = ts.domainEnd - ts.domainStart
 
-      ctx.fillStyle = root.dim2
-      ctx.font = "8px " + root.contentFontFamily
-      ctx.textAlign = "right"
-      ctx.fillText(Math.round(maxT) + "°C", width - rightPad, 8)
-      ctx.fillText(Math.round(minT) + "°C", width - rightPad, height - 2)
+        // Faint band behind the plot so the strip reads as its own lane.
+        ctx.fillStyle = Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.025)
+        ctx.fillRect(0, 0, width, height)
+
+        function drawLine(key, color, alphaFill) {
+          var xs = [], ys = []
+          for (var i = 0; i < ts.pts.length; i++) {
+            var p = ts.pts[i]
+            if (!(p[key] > 0)) continue
+            xs.push(leftPad + (p.ts - ts.domainStart) / spanT * plotW)
+            ys.push(topPad + plotH - Math.max(0, p[key] - minT) / (maxT - minT) * plotH)
+          }
+          if (xs.length < 2) return
+          ctx.beginPath()
+          ctx.moveTo(xs[0], ys[0])
+          for (var j = 1; j < xs.length; j++) ctx.lineTo(xs[j], ys[j])
+          ctx.lineTo(xs[xs.length - 1], topPad + plotH)
+          ctx.lineTo(xs[0], topPad + plotH)
+          ctx.closePath()
+          ctx.fillStyle = Qt.rgba(color.r, color.g, color.b, alphaFill)
+          ctx.fill()
+          ctx.beginPath()
+          ctx.moveTo(xs[0], ys[0])
+          for (var k = 1; k < xs.length; k++) ctx.lineTo(xs[k], ys[k])
+          ctx.strokeStyle = color
+          ctx.lineWidth = 1.5
+          ctx.lineJoin = "round"
+          ctx.stroke()
+          // Dot on the latest reading.
+          ctx.fillStyle = color
+          ctx.beginPath()
+          ctx.arc(xs[xs.length - 1], ys[ys.length - 1], 2.5, 0, Math.PI * 2)
+          ctx.fill()
+        }
+        drawLine("gtemp", ts.gpuColor, 0.06)
+        drawLine("ctemp", ts.cpuColor, 0.10)
+      }
+    }
+
+    // Legend: current CPU / GPU temperature, readable size.
+    Item {
+      anchors.left: parent.left
+      anchors.leftMargin: Style.space(8)
+      anchors.top: parent.top
+      visible: ts.last !== null
+      height: Style.space(18)
+      width: tsLegend.implicitWidth
+      Row {
+        id: tsLegend
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: Style.space(14)
+        Text {
+          anchors.verticalCenter: parent.verticalCenter
+          text: "TEMPERATURE"
+          color: root.dim2
+          font.family: root.contentFontFamily
+          font.pixelSize: Style.font.caption * 0.9
+          font.letterSpacing: 1
+          font.bold: true
+        }
+        Repeater {
+          model: [
+            { k: "CPU", v: ts.last ? ts.last.ctemp : 0, c: ts.cpuColor, show: true },
+            { k: "GPU", v: ts.last ? ts.last.gtemp : 0, c: ts.gpuColor, show: ts.hasGpu }
+          ]
+          delegate: Row {
+            visible: modelData.show
+            spacing: Style.space(5)
+            Rectangle {
+              anchors.verticalCenter: parent.verticalCenter
+              width: Style.space(8); height: width; radius: width / 2
+              color: modelData.c
+            }
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              text: modelData.k
+              color: root.dim1
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.caption
+            }
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              text: modelData.v > 0 ? Math.round(modelData.v) + "°C" : "–"
+              color: root.fg
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.caption
+              font.bold: true
+              font.features: { "tnum": 1 }
+            }
+          }
+        }
+      }
+    }
+
+    // Scale on the right: range covered by the strip.
+    Text {
+      anchors.right: parent.right
+      anchors.rightMargin: Style.space(8)
+      anchors.top: parent.top
+      height: Style.space(18)
+      verticalAlignment: Text.AlignVCenter
+      visible: ts.maxT > 0
+      text: Math.round(ts.minT) + "–" + Math.round(ts.maxT) + "°C"
+      color: root.dim1
+      font.family: root.contentFontFamily
+      font.pixelSize: Style.font.caption
+      font.features: { "tnum": 1 }
     }
   }
 }

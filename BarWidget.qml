@@ -48,6 +48,10 @@ BarWidget {
   }
 
   readonly property bool bellActive: root.barShowBell && root.unreadCount > 0
+  // On a horizontal bar the unread count is drawn as its own pill badge; a
+  // vertical bar has no room for it, so the count stays in the text label.
+  readonly property bool badgeShown: root.bellActive && !root.vertical
+  readonly property real badgeSpace: root.badgeShown ? bellBadge.width + Style.space(6) : 0
 
   // Bar foreground with fallback for when bar isn't ready yet
   readonly property color barFg: root.bar ? root.bar.foreground : Commons.Color.foreground
@@ -91,7 +95,7 @@ BarWidget {
       var lead = root.barStatMode === "none" ? "" : Model.barStatLabel(list[i])
       parts.push(lead ? lead + " " + v : v)
     }
-    var prefix = (root.barShowBell && root.unreadCount > 0) ? "󰂞 " + root.unreadCount + " " : ""
+    var prefix = (root.bellActive && !root.badgeShown) ? "󰂞 " + root.unreadCount + " " : ""
     if (parts.length === 0) return (prefix + icon).trim()
     return prefix + icon + parts.join("  ")
   }
@@ -182,8 +186,11 @@ BarWidget {
     onStatusChanged: {
       if (status === Loader.Error) console.log("OMC APP LOAD ERROR: " + (typeof errorString === "function" ? errorString() : "?"))
     }
+    // A live binding, not a one-off assignment: root.bar is often still null
+    // when the window loads, and the window needs it (bar edge and size for
+    // placement, bar.run for notifications).
     onLoaded: {
-      if (item) item.bar = root.bar
+      if (item) item.bar = Qt.binding(function() { return root.bar })
     }
   }
 
@@ -468,16 +475,65 @@ BarWidget {
   visible: ready
   // Vertical bars are only barSize wide, and the widget's height follows its
   // content; on a horizontal bar the button decides both sizes.
-  implicitWidth: root.vertical ? root.barSize : button.implicitWidth
+  implicitWidth: root.vertical ? root.barSize : root.badgeSpace + button.implicitWidth
+
+  // Unread-events badge: a tinted pill with the bell and count. Clicking it
+  // opens the window straight on the Events tab.
+  Rectangle {
+    id: bellBadge
+    visible: root.badgeShown
+    anchors.left: parent.left
+    anchors.leftMargin: Style.space(2)
+    anchors.verticalCenter: parent.verticalCenter
+    height: Math.round(Style.font.caption * 1.55)
+    width: Math.max(height, bellRow.implicitWidth + Style.space(12))
+    radius: height / 2
+    color: Qt.rgba(root.bellColor.r, root.bellColor.g, root.bellColor.b, bellMa.containsMouse ? 0.30 : 0.18)
+    border.width: 1
+    border.color: Qt.rgba(root.bellColor.r, root.bellColor.g, root.bellColor.b, 0.55)
+    Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+    Row {
+      id: bellRow
+      anchors.centerIn: parent
+      spacing: Style.space(4)
+      Text {
+        anchors.verticalCenter: parent.verticalCenter
+        text: "󰂞"
+        color: root.bellColor
+        font.family: root.barFontFamily
+        font.pixelSize: Style.font.caption
+      }
+      Text {
+        anchors.verticalCenter: parent.verticalCenter
+        text: root.unreadCount > 99 ? "99+" : String(root.unreadCount)
+        color: root.bellColor
+        font.family: root.barFontFamily
+        font.pixelSize: Style.font.caption
+        font.bold: true
+        font.features: { "tnum": 1 }
+      }
+    }
+    MouseArea {
+      id: bellMa
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: root.appTab(3)
+    }
+  }
   implicitHeight: button.implicitHeight
 
   WidgetButton {
     id: button
-    anchors.fill: parent
+    x: root.vertical ? 0 : root.badgeSpace
+    width: root.vertical ? parent.width : implicitWidth
+    height: parent.height
     bar: root.bar
     text: root.label
     fontSize: Style.font.caption
-    active: root.alert || root.bellActive || root.stale
+    // With the badge carrying the unread state, the stats stay in the normal
+    // bar colour; only real alerts / stale data turn them red.
+    active: root.alert || root.stale || (root.bellActive && !root.badgeShown)
     activeColor: (root.alert || root.stale) ? (root.bar && root.bar.urgent ? root.bar.urgent : Commons.Color.urgent) : root.bellColor
     tooltipText: {
       if (!root.ready) return "OmaControl — loading..."

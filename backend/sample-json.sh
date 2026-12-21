@@ -461,7 +461,7 @@ try:
     for row in con.execute(
             "SELECT id, ts, type, app, publisher, msg, read FROM events ORDER BY id DESC LIMIT 200"):
         events.append({"id": row[0], "ts": row[1], "kind": row[2], "app": row[3] or "",
-                       "publisher": row[4] or "", "msg": row[5] or "", "read": int(row[6] or 0)})
+                       "publisher": row[4] or "", "msg": row[5] or "", "read": int(row[6] or 0), "src": "events"})
     for row in con.execute(
             "SELECT id, ts, action, device, name, pid FROM privacy_events ORDER BY id DESC LIMIT 60"):
         _id, ts, action, device, name, pid = row
@@ -470,7 +470,7 @@ try:
         events.append({"id": _id, "ts": ts, "kind": kind, "app": name or "",
                        "publisher": mnorm.get(norm(name), {}).get("publisher", "Unknown"),
                        "msg": f"{name or 'App'} {'started' if action=='start' else 'stopped'} using the {label}",
-                       "read": 1 if ts <= lastread else 0})
+                       "read": 1 if ts <= lastread else 0, "src": "privacy"})
 except Exception:
     pass
 events.sort(key=lambda x: -x["ts"])
@@ -484,7 +484,26 @@ def jload(s, fallback):
     except Exception:
         return fallback
 
+# Header status line: host · uptime · time of the latest metrics sample.
+try:
+    import socket
+    HOST = socket.gethostname()
+except Exception:
+    HOST = ""
+try:
+    with open("/proc/uptime") as _f:
+        UPTIME = int(float(_f.read().split()[0]))
+except Exception:
+    UPTIME = 0
+try:
+    LAST_TS = int(con.execute("SELECT max(ts) FROM metrics").fetchone()[0] or 0)
+except Exception:
+    LAST_TS = 0
+
 print(json.dumps({
+    "host": HOST,
+    "uptime_s": UPTIME,
+    "last_ts": LAST_TS,
     "cpu": float(os.environ.get("CPU", "0") or 0),
     "mem": int(os.environ.get("MEM", "0") or 0),
     "gpu": float(os.environ.get("GPU", "0") or 0),

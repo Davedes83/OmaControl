@@ -2,7 +2,7 @@
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$SELF_DIR/bootstrap.sh"
 # OmaControl events — persistent audit-log interface.
-# Usage: events.sh list|unread|read <id>|read-all|clear [--limit N]
+# Usage: events.sh list|unread|read <id>|delete <id>|delete-privacy <id>|read-all|clear [--limit N]
 DATA_DIR="${OMCONTROL_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/omcontrol}"
 DB="${OMCONTROL_DB:-$DATA_DIR/history.db}"
 ACTION="$1"
@@ -32,6 +32,19 @@ elif [ "$ACTION" = "read" ]; then
   esac
   sqlite3 -cmd ".timeout 3000" "$DB" "UPDATE events SET read=1 WHERE id=$2;" 2>/dev/null
   echo ok
+elif [ "$ACTION" = "delete" ] || [ "$ACTION" = "delete-privacy" ]; then
+  case "$2" in
+    '' | *[!0-9]*)
+      echo "usage: events.sh $ACTION <integer id>" >&2
+      exit 1
+      ;;
+  esac
+  if [ "$ACTION" = "delete" ]; then
+    sqlite3 -cmd ".timeout 3000" "$DB" "DELETE FROM events WHERE id=$2;" 2>/dev/null
+  else
+    sqlite3 -cmd ".timeout 3000" "$DB" "DELETE FROM privacy_events WHERE id=$2;" 2>/dev/null
+  fi
+  echo ok
 elif [ "$ACTION" = "read-all" ]; then
   sqlite3 -cmd ".timeout 3000" "$DB" "UPDATE events SET read=1;" 2>/dev/null
   date +%s >"$DATA_DIR/events_lastread_ts" 2>/dev/null
@@ -46,6 +59,6 @@ elif [ "$ACTION" = "clear" ]; then
   date +%s >"$DATA_DIR/events_lastread_ts" 2>/dev/null
   echo ok
 else
-  echo "usage: events.sh <list|unread|read ID|read-all|clear>" >&2
+  echo "usage: events.sh <list|unread|read ID|delete ID|delete-privacy ID|read-all|clear>" >&2
   exit 1
 fi
