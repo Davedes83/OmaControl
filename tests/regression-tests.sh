@@ -165,7 +165,11 @@ check_eq "enforce: quote-bearing app name stays valid JSON" "0" "$?"
 # ---------------------------------------------------- privacy JSON esc ---
 # Needs a real camera device for fuser to report our holder process; CI
 # runners have none, so this one check self-skips there.
-if [ -c /dev/video0 ] && command -v fuser >/dev/null 2>&1; then
+#
+# Opt-in only (OMCONTROL_TEST_CAMERA=1): it really opens /dev/video0, and a
+# running OmaControl sees that system-wide and logs genuine `evil"cam` camera
+# events into the user's own Events list on every local test run.
+if [ "${OMCONTROL_TEST_CAMERA:-}" = "1" ] && [ -c /dev/video0 ] && command -v fuser >/dev/null 2>&1; then
   mkdir -p "$T/priv"
   EVILCAM="$T/priv/evil\"cam"
   make_evil_bin "$EVILCAM"
@@ -183,7 +187,7 @@ assert any(x["name"] == 'evil"cam' for x in d["devices"]), d
 PY
   check_eq "privacy: quote-bearing camera holder stays valid JSON" "0" "$?"
 else
-  ok "privacy: quote-bearing camera holder stays valid JSON (skipped, no /dev/video0)"
+  ok "privacy: quote-bearing camera holder stays valid JSON (skipped: set OMCONTROL_TEST_CAMERA=1 with a camera to run it)"
 fi
 
 finish

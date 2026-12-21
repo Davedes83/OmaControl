@@ -114,6 +114,14 @@ tests/run-tests.sh dash         # strict POSIX (Debian/Ubuntu default sh)
 tests/run-tests.sh bash --posix # bash in POSIX compatibility mode
 ```
 
+One regression check really opens `/dev/video0` to test camera detection. A
+running OmaControl would log that as genuine camera use, so the check is
+skipped unless you opt in:
+
+```bash
+OMCONTROL_TEST_CAMERA=1 tests/run-tests.sh
+```
+
 CI (`.github/workflows/ci.yml`) runs the suite under `dash`, `bash`, and
 `bash --posix`, plus static gates: shellcheck, `shfmt --diff`, Python
 `compileall`, JSON validation, and a structural QML/JS bracket-balance check.
