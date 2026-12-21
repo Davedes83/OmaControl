@@ -141,4 +141,13 @@ else
   fail "collect: wrote to the isolated data directory only"
 fi
 
+# The collector's df must skip efivarfs: statfs on it is a firmware call that
+# runs with interrupts off and caused USB audio dropouts (PR #5). PATH is
+# pinned by bootstrap.sh, so check the invocation rather than stubbing df.
+if grep -Eq '^[[:space:]]*df[[:space:]].*-x[[:space:]]+efivarfs' "$ROOT/backend/collect.sh"; then
+  ok "collect: df skips efivarfs"
+else
+  fail "collect: df skips efivarfs"
+fi
+
 finish

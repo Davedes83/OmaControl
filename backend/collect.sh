@@ -230,7 +230,12 @@ awk 'NR==FNR { r[$1]=$2; w[$1]=$3; next }
     printf "%s %.1f %.1f\n", $1, dr, dw }' "$DS_PRE" "$DS_POST" >"$DISKIO"
 
 # -l: local filesystems only; a dead network mount would otherwise hang df.
-df -P -l >"$DF_FILE" 2>/dev/null
+# -x efivarfs: statfs on it is a UEFI QueryVariableInfo call that the
+# firmware runs with interrupts off (~16 ms on some machines). Every 2 s that
+# starved other drivers, e.g. USB audio dropped out on the CPU it landed on.
+# It holds firmware variables, not disk space, and the loop below skips
+# non-/dev rows anyway, so nothing is lost.
+df -P -l -x efivarfs >"$DF_FILE" 2>/dev/null
 DISKS=""
 DISK_MAX_PCT=0
 DF_DEVS=""
