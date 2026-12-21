@@ -1,0 +1,65 @@
+# OmaControl protected process names — one per line, matched case-insensitively
+# against both /proc/<pid>/comm and the resolved exe basename.
+#
+# Nothing on this list can be killed, suspended, deprioritized or disabled by
+# OmaControl (app-action.sh, enforce.sh, the CLI and the UI all check it).
+# Killing any of these either ends the desktop session, breaks the bar that
+# OmaControl itself runs in, or kills the interpreter OmaControl's own backend
+# runs on. A disable rule for one of them would re-kill it after every login.
+#
+# Compositor / session
+hyprland
+hyprland-wrapped
+.hyprland-wrapped
+xwayland
+uwsm
+uwsm-app
+hypridle
+hyprlock
+hyprpolkitagent
+hyprsunset
+# Shell / bar that hosts OmaControl
+quickshell
+qs
+.quickshell-wrapped
+# Interpreters the backend itself runs on
+python
+python3
+sh
+bash
+dash
+zsh
+fish
+# System / user session plumbing
+systemd
+systemd-logind
+systemd-userdbd
+init
+(sd-pam)
+dbus-daemon
+dbus-broker
+dbus-broker-launch
+pipewire
+pipewire-pulse
+wireplumber
+polkitd
+gnome-keyring-daemon
+xdg-desktop-portal
+xdg-desktop-portal-hyprland
+xdg-desktop-portal-gtk
+xdg-document-portal
+xdg-permission-store
+# Login / auth
+sddm
+greetd
+login
+agetty
+sudo
+su
+sshd
+ssh-agent
+gpg-agent
+# OmaControl's own helper tools
+timeout
+flock
+sqlite3

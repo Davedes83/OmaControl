@@ -10,19 +10,31 @@ if [ -z "$NAME" ]; then
   exit 0
 fi
 
+# Package that owns a path, as "name version" (pacman, dpkg or rpm).
+pkg_of() {
+  if command -v pacman >/dev/null 2>&1; then
+    pacman -Qo "$1" 2>/dev/null | awk '{print $5, $6}'
+  elif command -v dpkg >/dev/null 2>&1; then
+    _p=$(dpkg -S "$1" 2>/dev/null | grep -v '^diversion' | head -1 | cut -d: -f1)
+    [ -n "$_p" ] && printf '%s %s\n' "$_p" "$(dpkg-query -W -f='${Version}' "$_p" 2>/dev/null)"
+  elif command -v rpm >/dev/null 2>&1; then
+    rpm -qf --qf '%{NAME} %{VERSION}-%{RELEASE}\n' "$1" 2>/dev/null | grep -v 'not owned' | head -1
+  fi
+}
+
 # Try to find the package that owns this binary
 PKG=""
-BIN_PATH=$(which "$NAME" 2>/dev/null)
+BIN_PATH=$(command -v "$NAME" 2>/dev/null)
 if [ -n "$BIN_PATH" ]; then
-  PKG=$(pacman -Qo "$BIN_PATH" 2>/dev/null | awk '{print $5, $6}')
+  PKG=$(pkg_of "$BIN_PATH")
 fi
 
-# Also check /usr/bin, /usr/sbin, /usr/lib
+# Also check /usr/bin, /usr/sbin
 if [ -z "$PKG" ] && [ -f "/usr/bin/$NAME" ]; then
-  PKG=$(pacman -Qo "/usr/bin/$NAME" 2>/dev/null | awk '{print $5, $6}')
+  PKG=$(pkg_of "/usr/bin/$NAME")
 fi
 if [ -z "$PKG" ] && [ -f "/usr/sbin/$NAME" ]; then
-  PKG=$(pacman -Qo "/usr/sbin/$NAME" 2>/dev/null | awk '{print $5, $6}')
+  PKG=$(pkg_of "/usr/sbin/$NAME")
 fi
 
 # Local dictionary of common Linux processes
@@ -110,7 +122,7 @@ else
   if [ -n "$PKG" ]; then
     FINAL="Owned by package: $PKG"
   else
-    FINAL="Unknown system process. No package found via pacman."
+    FINAL="Unknown system process. No owning package found."
   fi
 fi
 

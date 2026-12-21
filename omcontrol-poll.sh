@@ -12,7 +12,7 @@
 #   * healthy + idle (latest sample old enough, CPU < 15%)  -> sleep 5s
 #   * healthy + active                                      -> sleep 2s
 #   * consecutive collect failures (wedged DB, heavy load)  -> exponential
-#     backoff 2/4/8/16 -> capped 30s, resetting on first success. This stops
+#     backoff 4/8/16s, then capped at 30s, resetting on first success. This stops
 #     a wedged collector from hammering itself in a tight loop.
 
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -23,7 +23,7 @@ S="/usr/bin/sleep"
 [ -x "$T" ] || exit 1
 [ -x "$S" ] || exit 1
 
-DATA_DIR="${OMCONTROL_DATA_DIR:-$HOME/.local/share/omcontrol}"
+DATA_DIR="${OMCONTROL_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/omcontrol}"
 DB="${OMCONTROL_DB:-$DATA_DIR/history.db}"
 
 FL=0

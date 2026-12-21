@@ -17,7 +17,7 @@ import sys
 import time
 
 DATA_DIR = os.environ.get("OMCONTROL_DATA_DIR",
-                          os.path.expanduser("~/.local/share/omcontrol"))
+                          os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "omcontrol"))
 BASE = os.path.join(DATA_DIR, ".omc_netprocs_base")
 
 # ss -tinp prints one header, then for each socket a one-line summary ending

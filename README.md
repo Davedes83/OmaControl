@@ -63,7 +63,15 @@ Verify: `systemctl --user status omcontrol-collect` and `omcontrol status`.
 
 - **Left-click** — open/close the App Window
 - **Middle-click** — refresh sample
-- **Right-click** — context menu (jump to tab, enforce rules, kill top process)
+- **Right-click** — context menu (jump to tab, refresh, enforce rules now)
+
+Disable rules are kill-on-launch: the bar re-checks them every 15 seconds, and
+the optional `omcontrol-collect` service keeps doing so while the bar is not
+running. Core desktop processes (Hyprland, quickshell, the interpreters
+OmaControl runs on, PipeWire, D-Bus, login/auth daemons — see
+`backend/protected-names.txt`) can never be killed, suspended or disabled from
+OmaControl; old rules naming one of them are ignored and reported.
+"Speed up" (raising priority) needs root and reports a failure event otherwise.
 
 The same actions are reachable over IPC, so they can be bound to a key:
 

@@ -63,7 +63,16 @@ trap 'rm -f -- $TMPFILES' EXIT INT TERM
 # work). Divide by the core count so every surface reports average CPU across
 # cores instead — 100% = one core fully busy.
 NCORES=$(nproc 2>/dev/null || echo 1)
-ps -eo pid,pcpu,pmem,comm --sort=-pcpu --no-headers | head -20 >"$PS_FILE"
+# Columns: pid pcpu pmem rss_kb comm (comm may contain spaces, so it is
+# always taken as "the rest of the line"). The top 20 by CPU are joined by the
+# top 10 by resident memory so idle memory hogs also reach the history.
+{
+  ps -eo pid,pcpu,pmem,rss,comm --sort=-pcpu --no-headers | head -20
+  ps -eo pid,pcpu,pmem,rss,comm --sort=-rss --no-headers | head -10
+} | awk '!seen[$1]++' >"$PS_FILE"
+# awk snippet: the process name is everything after the 4th column.
+PS_NAME_AWK='nm = $0; sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+/, "", nm)'
+
 
 # --- Per-process I/O baseline (read+write bytes) so the same 0.2s window
 #     below yields live accumulated KB/s for each process. ---
@@ -161,16 +170,52 @@ SWAP_TOTAL_MB=$((SWAP_TOTAL_KB / 1024))
 SWAP_USED_MB=$(((SWAP_TOTAL_KB - SWAP_FREE_KB) / 1024))
 
 # --- CPU temperature ---
+# Preference: the CPU package sensor from hwmon (coretemp = Intel package,
+# k10temp/zenpower = AMD Tctl/Tdie), then the x86_pkg_temp thermal zone
+# (its kind is in thermal_zoneN/type, not the directory name), then a
+# cpu-ish zone (ARM "cpu-thermal" etc.), then any zone at all.
 CPU_TEMP=""
-for zone in /sys/class/thermal/thermal_zone*/temp; do
-  TYPE=$(echo "$zone" | sed 's|/temp||;s|.*/||')
-  if [ "$TYPE" = "x86_pkg_temp" ] || [ -z "$CPU_TEMP" ]; then
-    RAW=$(cat "$zone" 2>/dev/null)
-    if [ -n "$RAW" ]; then
+for hw in /sys/class/hwmon/hwmon*; do
+  HWN=$(cat "$hw/name" 2>/dev/null)
+  case "$HWN" in
+    coretemp|k10temp|zenpower) ;;
+    *) continue ;;
+  esac
+  RAW=""
+  # Use the input labelled Package/Tctl/Tdie when there is one, else temp1.
+  for lbl in "$hw"/temp*_label; do
+    [ -r "$lbl" ] || continue
+    case "$(cat "$lbl" 2>/dev/null)" in
+      Package*|Tctl|Tdie) RAW=$(cat "${lbl%_label}_input" 2>/dev/null); break ;;
+    esac
+  done
+  [ -n "$RAW" ] || RAW=$(cat "$hw/temp1_input" 2>/dev/null)
+  case "$RAW" in ''|*[!0-9]*) continue ;; esac
+  CPU_TEMP=$((RAW / 1000))
+  break
+done
+if [ -z "$CPU_TEMP" ]; then
+  FIRST_ZONE="" CPUISH_ZONE=""
+  for zdir in /sys/class/thermal/thermal_zone*; do
+    [ -r "$zdir/temp" ] || continue
+    ZTYPE=$(cat "$zdir/type" 2>/dev/null)
+    RAW=$(cat "$zdir/temp" 2>/dev/null)
+    case "$RAW" in ''|*[!0-9-]*) continue ;; esac
+    if [ "$ZTYPE" = "x86_pkg_temp" ]; then
       CPU_TEMP=$((RAW / 1000))
+      break
+    fi
+    case "$ZTYPE" in
+      *cpu*|*CPU*|*soc*|*SOC*) [ -n "$CPUISH_ZONE" ] || CPUISH_ZONE=$RAW ;;
+    esac
+    [ -n "$FIRST_ZONE" ] || FIRST_ZONE=$RAW
+  done
+  if [ -z "$CPU_TEMP" ]; then
+    if [ -n "$CPUISH_ZONE" ]; then CPU_TEMP=$((CPUISH_ZONE / 1000))
+    elif [ -n "$FIRST_ZONE" ]; then CPU_TEMP=$((FIRST_ZONE / 1000))
     fi
   fi
-done
+fi
 CPU_TEMP=${CPU_TEMP:-0}
 
 # --- Disk IO rates (bytes->KB/s) + df usage ---
@@ -180,7 +225,8 @@ awk 'NR==FNR { r[$1]=$2; w[$1]=$3; next }
     if (dr<0) dr=0; if (dw<0) dw=0;
     printf "%s %.1f %.1f\n", $1, dr, dw }' "$DS_PRE" "$DS_POST" >"$DISKIO"
 
-df -P >"$DF_FILE" 2>/dev/null
+# -l: local filesystems only; a dead network mount would otherwise hang df.
+df -P -l >"$DF_FILE" 2>/dev/null
 DISKS=""
 DISK_MAX_PCT=0
 DF_DEVS=""
@@ -328,15 +374,11 @@ NVIDIA_SMI="${OMC_NVIDIA_SMI:-nvidia-smi}"
 if command -v "$NVIDIA_SMI" >/dev/null 2>&1; then
   GPU_LINE=$(timeout 10 "$NVIDIA_SMI" --query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,fan.speed,clocks.sm,utilization.encoder,utilization.decoder --format=csv,noheader,nounits 2>/dev/null | sed 's/\[N\/A\]/0/g' | tail -1)
   if [ -n "$GPU_LINE" ]; then
-    GPU_PCT=$(echo "$GPU_LINE" | awk -F',' '{gsub(/ /,"",$1); print $1}')
-    GPU_MEM=$(echo "$GPU_LINE" | awk -F',' '{gsub(/ /,"",$2); print $2}')
-    GPU_MEM_TOTAL=$(echo "$GPU_LINE" | awk -F',' '{gsub(/ /,"",$3); print $3}')
-    GPU_TEMP=$(echo "$GPU_LINE" | awk -F',' '{gsub(/ /,"",$4); print $4}')
-    GPU_POWER=$(echo "$GPU_LINE" | awk -F',' '{gsub(/ /,"",$5); print $5}')
-    GPU_FAN=$(echo "$GPU_LINE" | awk -F',' '{gsub(/ /,"",$6); print $6}')
-    GPU_CLOCK=$(echo "$GPU_LINE" | awk -F',' '{gsub(/ /,"",$7); print $7}')
-    GPU_ENC=$(echo "$GPU_LINE" | awk -F',' '{gsub(/ /,"",$8); print $8}')
-    GPU_DEC=$(echo "$GPU_LINE" | awk -F',' '{gsub(/ /,"",$9); print $9}')
+    # One read instead of an awk per field; values are trimmed and forced to
+    # numbers by numvar below ("[Not Supported]", "N/A", blanks -> 0).
+    IFS=',' read -r GPU_PCT GPU_MEM GPU_MEM_TOTAL GPU_TEMP GPU_POWER GPU_FAN GPU_CLOCK GPU_ENC GPU_DEC <<EOF
+$GPU_LINE
+EOF
     # Tiered cadence: the utilization query above already ran for this tick;
     # the full -q -x dump (identity + clocks + the process-map input) is
     # expensive, so it's kept in a cache file refreshed at most once a minute
@@ -406,6 +448,28 @@ if [ -z "$GPU_NAME" ]; then
     break
   done
 fi
+
+# --- GPU values go into the JSON and SQL unquoted, so every one must be a
+#     plain number. nvidia-smi can print "[N/A]", "[Not Supported]", "N/A" or
+#     nothing for any field (in the CSV and in the -q -x XML); one bad value
+#     would otherwise make the whole sample unparseable. ---
+numvar() {
+  for _nv in "$@"; do
+    eval "_v=\${$_nv}"
+    _v="${_v#"${_v%%[![:space:]]*}"}"
+    _v="${_v%"${_v##*[![:space:]]}"}"
+    case "$_v" in
+      ''|*[!0-9.]*|*.*.*|.*|*.) _v=0 ;;
+    esac
+    # strip leading zeros (not valid JSON) but keep "0" and "0.x"
+    while :; do
+      case "$_v" in 0[0-9]*) _v=${_v#0} ;; *) break ;; esac
+    done
+    eval "$_nv=\$_v"
+  done
+}
+numvar GPU_PCT GPU_MEM GPU_MEM_TOTAL GPU_TEMP GPU_POWER GPU_FAN GPU_CLOCK \
+  GPU_ENC GPU_DEC GPU_POWER_MAX GPU_MEM_CLOCK GPU_MEM_CLOCK_MAX GPU_GRAPHICS_CLOCK
 
 # --- CPU identity ---
 CPU_NAME=$(sed -n 's/^model name[[:space:]]*: *//p' /proc/cpuinfo | head -1 | tr -d '\r')
@@ -482,16 +546,34 @@ PROCS=$(awk '
   FILENAME == swapmap { swap[$1]=$2; next }
   FILENAME == ratemap { rate[$1]=$2; next }
   {
-    gsub(/[<>\x00-\x1F\x7F"\\]/, " ", $4)
+    '"$PS_NAME_AWK"'
+    gsub(/[<>\x00-\x1F\x7F"\\]/, " ", nm)
     c = (ncores > 0) ? $2 / ncores : $2
     g = ($1 in gpu) ? gpu[$1] : 0
     gpct = (g > 0 && gpu_total > 0) ? g * 100 / gpu_total : 0
     swm = ($1 in swap) ? swap[$1] / 1024 : 0
     ior = ($1 in rate) ? rate[$1] : 0
-    printf "{\"pid\":%s,\"cpu\":%.2f,\"mem\":%s,\"swap\":%.1f,\"io_kbs\":%.1f,\"gpu_mem\":%.0f,\"gpu\":%.1f,\"name\":\"%s\"}%s",
-      $1, c, $3, swm, ior, g, gpct, $4, (++n < 20 ? "," : "")
+    # mem = % of total RAM (ps pmem); rss_mb = resident memory in MB.
+    printf "%s{\"pid\":%s,\"cpu\":%.2f,\"mem\":%s,\"rss_mb\":%.1f,\"swap\":%.1f,\"io_kbs\":%.1f,\"gpu_mem\":%.0f,\"gpu\":%.1f,\"name\":\"%s\"}",
+      (n++ ? "," : ""), $1, c, $3, $4 / 1024, swm, ior, g, gpct, nm
   }' gpumap="$GPU_PROC_MAP" swapmap="$PROC_SWAP" ratemap="$PROC_IO_RATE" \
   gpu_total="$GPU_MEM_TOTAL" ncores="$NCORES" "$GPU_PROC_MAP" "$PROC_SWAP" "$PROC_IO_RATE" "$PS_FILE")
+
+# --- Active alert thresholds (profile + resolved limits), fed to the bar the
+#     same way sample-json.sh feeds the app window, so the bar bell and the
+#     collector's sustained alerts always use the same numbers.
+PREFS="${OMCONTROL_ALERT_PREFS:-$DATA_DIR/alert_prefs.json}"
+THRESHOLDS_OUT=$(OMC_BACKEND="$SELF_DIR" python3 "$SELF_DIR/omc-thresholds.py" "$PREFS" 2>/dev/null || true)
+ALERT_PROFILE=$(printf '%s\n' "$THRESHOLDS_OUT" | sed -n '1p')
+THRESHOLDS_JSON=$(printf '%s\n' "$THRESHOLDS_OUT" | sed -n '2p')
+[ -n "$ALERT_PROFILE" ] || ALERT_PROFILE=medium
+[ -n "$THRESHOLDS_JSON" ] || THRESHOLDS_JSON='{}'
+
+# Integer limit for one metric from the resolved thresholds JSON, or $2.
+thr() {
+  _t=$(printf '%s' "$THRESHOLDS_JSON" | sed -n 's/.*"'"$1"'": *\([0-9][0-9]*\).*/\1/p')
+  echo "${_t:-$2}"
+}
 
 # --- Persist sample, prune old data, and record metric spikes all in ONE
 #     sqlite3 call (was 5 separate invocations per tick). ---
@@ -503,15 +585,20 @@ DELETE FROM events WHERE ts < $NOW - 1209600;"
 # Metric-spike events (persistent log for the Events tab).
 SPC=$(printf "%d" "${CPU_PCT%.*}" 2>/dev/null)
 [ -z "$SPC" ] && SPC=0
-if [ "$SPC" -ge 95 ]; then
+# Limits follow the active alert profile (cpu_pct / mem_pct). SQLite has no
+# INSERT ... VALUES ... WHERE, so the de-duplication guard is an
+# INSERT ... SELECT ... WHERE NOT EXISTS.
+if [ "$SPC" -ge "$(thr cpu_pct 90)" ]; then
   SQL="$SQL
-INSERT INTO events (ts, type, app, publisher, msg) VALUES ($NOW, 'cpu_spike', '', '', 'CPU peaked at $CPU_PCT%')
+INSERT INTO events (ts, type, app, publisher, msg)
+  SELECT $NOW, 'cpu_spike', '', '', 'CPU peaked at $CPU_PCT%'
   WHERE NOT EXISTS (SELECT 1 FROM events WHERE type='cpu_spike' AND ts > $NOW - 30);"
 fi
 SMM=$((MEM_TOTAL_KB > 0 ? (MEM_TOTAL_KB - MEM_AVAIL_KB) * 100 / MEM_TOTAL_KB : 0))
-if [ "$SMM" -ge 92 ]; then
+if [ "$SMM" -ge "$(thr mem_pct 85)" ]; then
   SQL="$SQL
-INSERT INTO events (ts, type, app, publisher, msg) VALUES ($NOW, 'mem_spike', '', '', 'Memory peaked at $SMM%')
+INSERT INTO events (ts, type, app, publisher, msg)
+  SELECT $NOW, 'mem_spike', '', '', 'Memory peaked at $SMM%'
   WHERE NOT EXISTS (SELECT 1 FROM events WHERE type='mem_spike' AND ts > $NOW - 30);"
 fi
 sqlite3 -cmd ".timeout 1500" "$DB" <<SQL 2>/dev/null
@@ -572,7 +659,7 @@ appended = 0
 for e in net:
     if str(e.get("pid")) in pidset:
         continue
-    procs.append({"pid": int(e.get("pid") or 0), "cpu": 0.0, "mem": 0.0,
+    procs.append({"pid": int(e.get("pid") or 0), "cpu": 0.0, "mem": 0.0, "rss_mb": 0.0,
                   "swap": 0.0, "io_kbs": 0.0, "gpu_mem": 0.0, "gpu": 0.0,
                   "name": e.get("name") or str(e.get("pid") or "?"),
                   "nr": float(e.get("rx", 0) or 0), "nt": float(e.get("tx", 0) or 0)})
@@ -584,7 +671,7 @@ PY
   )
   PROC_JSON_SQL=$(echo "$PROC_JSON" | sed "s/'/''/g")
   sqlite3 -cmd ".timeout 1500" "$DB" "INSERT OR REPLACE INTO proc_history VALUES ($PROC_TS, '$PROC_JSON_SQL');" 2>/dev/null
-  awk '{print $1, $4}' "$PS_FILE" | OMCONTROL_DB="$DB" python3 "$(dirname "$0")/app-meta.py" 2>/dev/null
+  awk '{ '"$PS_NAME_AWK"'; print $1, nm }' "$PS_FILE" | OMCONTROL_DB="$DB" python3 "$(dirname "$0")/app-meta.py" 2>/dev/null
   # App-exit events: names in last minute's snapshot that are gone now
   # (only "real" apps: resolved to a package/core, never ephemeral shells
   # or churning kernel worker threads).
@@ -594,7 +681,7 @@ PY
   if [ -f "$DATA_DIR/.last_names_min" ]; then
     while IFS= read -r nm; do
       [ -z "$nm" ] && continue
-      grep -qx "$nm" "$DATA_DIR/.cur_names_min.$$" && continue
+      grep -Fqx -- "$nm" "$DATA_DIR/.cur_names_min.$$" && continue
       nm=$(printf '%s' "$nm" | tr -d '\r')
       printf 'event\t%s\tapp_exit\t%s\t\tApp closed: %s\t1\n' "$PROC_TS" "$nm" "$nm"
     done <"$DATA_DIR/.last_names_min" | OMCONTROL_DB="$DB" python3 "$(dirname "$0")/sql-ins.py" 2>/dev/null
@@ -614,12 +701,13 @@ CAND_FILE="$DATA_DIR/apps_cand"
 NEWAPPS_LOG="$DATA_DIR/new_apps.log"
 touch "$SEEN_FILE" "$CAND_FILE" "$NEWAPPS_LOG"
 
-ps -eo pid,comm 2>/dev/null | while read -r pid name; do
+# Kernel threads are kthreadd (pid 2) and its children (ppid 2); skipping
+# them by ppid replaces a per-process `head -c1 /proc/<pid>/cmdline`.
+ps -eo pid,ppid,comm --no-headers 2>/dev/null | while read -r pid ppid name; do
   [ -z "$name" ] && continue
+  [ "$pid" = 2 ] || [ "$ppid" = 2 ] && continue
   case "$name" in \[*\]) continue ;; esac
-  if [ -r "/proc/$pid/cmdline" ] && [ -n "$(head -c1 "/proc/$pid/cmdline" 2>/dev/null)" ]; then
-    echo "$name"
-  fi
+  echo "$name"
 done |
   grep -vE '^(sh|bash|zsh|dash|fish|ps|pgrep|grep|awk|sed|sleep|cat|head|tail|true|false|tee|sort|uniq|comm|notify-send|omarchy-notification-send|xargs|find|rm|cp|mv|mkdir|dirname|basename|timeout|kworker.*|kthreadd|ksoftirqd|kswapd|kcompactd|khugepaged|kblockd|kdevtmpfs|khelper|writeback|jbd2|kcryptd|dmcrypt_write|oom_reaper|migration|watchdog|cpuhp|rcu|scsi_|usb_|irq/|ata_|xfs-|btrfs-|flush-|events_unbound|netns|kauditd|systemd-udevd)$' |
   sort | uniq >"$DATA_DIR/.cur_names.$$"
@@ -681,15 +769,6 @@ RECENT_APPS=$(tail -20 "$NEWAPPS_LOG" | tail -5 | awk '{gsub(/["\\]/, " ", $2); 
 
 rm -f "$DATA_DIR/.cur_names.$$" "$DATA_DIR/.new_names.$$" "$DATA_DIR/.promote.$$" "$DATA_DIR/.fresh.$$"
 
-# --- Active alert thresholds (profile + resolved limits), fed to the bar the
-#     same way sample-json.sh feeds the app window, so the bar bell and the
-#     collector's sustained alerts always use the same numbers.
-PREFS="${OMCONTROL_ALERT_PREFS:-$DATA_DIR/alert_prefs.json}"
-THRESHOLDS_OUT=$(OMC_BACKEND="$SELF_DIR" python3 "$SELF_DIR/omc-thresholds.py" "$PREFS" 2>/dev/null || true)
-ALERT_PROFILE=$(printf '%s\n' "$THRESHOLDS_OUT" | sed -n '1p')
-THRESHOLDS_JSON=$(printf '%s\n' "$THRESHOLDS_OUT" | sed -n '2p')
-[ -n "$ALERT_PROFILE" ] || ALERT_PROFILE=medium
-[ -n "$THRESHOLDS_JSON" ] || THRESHOLDS_JSON='{}'
 
 # Prunes and metric-spike events are folded into the single sqlite3 call above.
 

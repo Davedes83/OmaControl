@@ -23,6 +23,10 @@
 #   omcontrol alert-prefs reset       restore defaults (medium, no overrides)
 #   omcontrol prune [--metrics S] [--procs S] [--events S]  drop old rows
 #   omcontrol vacuum                  checkpoint + VACUUM + ANALYZE
+#   omcontrol app open|close|toggle|tab N        control the app window
+#   omcontrol app kill|killall|stop|cont|fast|slow|disable|enable <name>
+#                                     act on a running app (protected system
+#                                     processes are always refused)
 #
 # R accepts 5m/10m/30m/1h/6h/24h/3d. M = cpu|mem|gpu|gtemp|ctemp.
 # TS = epoch seconds. Prune windows default to the collector's retention
@@ -34,12 +38,19 @@ SNIPS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DB="${OMCONTROL_DB:-$OMCONTROL_DATA_DIR/history.db}"
 
 usage() {
-  sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^#   //; /^$/d'
+  # Print the whole leading comment block (everything up to the first
+  # non-comment line), not a fixed line range.
+  awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); sub(/^  /, ""); print; next } { exit }' "${BASH_SOURCE[0]}"
   exit "${1:-0}"
 }
 
+# Digits only: values flow into $(( )) and SQL, and bash evaluates
+# expressions like a[$(cmd)] inside arithmetic contexts.
 require_int() {
-  [ -n "${1:-}" ] && [ "${1:-}" -gt 0 ] 2>/dev/null || {
+  case "${1:-}" in
+    '' | *[!0-9]*) echo "error: expected positive integer, got '${1:-}'" >&2; exit 1 ;;
+  esac
+  [ "$((10#$1))" -gt 0 ] || {
     echo "error: expected positive integer, got '${1:-}'" >&2
     exit 1
   }
@@ -55,8 +66,8 @@ parse_range() {
     6h) echo 21600 ;;
     24h) echo 86400 ;;
     3d) echo 259200 ;;
-    *[0-9]) echo "$v" ;;
-    *) echo 3600 ;;
+    *[!0-9]* | '') echo 3600 ;;
+    *) echo "$((10#$v))" ;;
   esac
 }
 
@@ -241,7 +252,11 @@ for ts, payload in rows:
         if isinstance(o, dict):
             name = o.get("name", "?")
             cpu = float(o.get("cpu", 0) or 0)
-            mem = float(o.get("mem", 0) or 0)
+            # rss_mb = resident MB; older snapshots only have "mem" (% of RAM).
+            if o.get("rss_mb") is not None:
+                mem = float(o.get("rss_mb") or 0)
+            else:
+                mem = float(o.get("mem", 0) or 0) * (memtot or 0) / 100.0
             a = agg.get(name)
             if a is None:
                 a = [0, 0.0, 0.0, 0.0]
@@ -391,14 +406,20 @@ do_alert_prefs() {
 }
 
 do_rules() {
-  local rules="${OMCONTROL_RULES:-$HOME/.local/share/omcontrol/rules.json}"
+  local rules="${OMCONTROL_RULES:-$OMCONTROL_DATA_DIR/rules.json}"
   local sub="${1:-ls}"
   if [ "$sub" = "add" ] || [ "$sub" = "rm" ]; then
     local name="${2:-}"
     [ -n "$name" ] || { echo "usage: omcontrol rules add|rm <name>" >&2; exit 1; }
     local on=off
     [ "$sub" = "add" ] && on=on
-    "$SNIPS_DIR/backend/app-action.sh" "$([ "$on" = "on" ] && echo disable || echo enable)" "$name" >/dev/null 2>&1
+    local err rc
+    err=$("$SNIPS_DIR/backend/app-action.sh" "$([ "$on" = "on" ] && echo disable || echo enable)" "$name" 2>&1 >/dev/null)
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+      echo "rules: could not update $name: ${err:-exit $rc}" >&2
+      exit "$rc"
+    fi
     echo "rules: $name -> $([ "$on" = "on" ] && echo disabled || echo enabled)"
     exit 0
   fi

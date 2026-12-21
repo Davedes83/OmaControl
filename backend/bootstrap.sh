@@ -19,7 +19,7 @@ export LC_ALL=C
 unset LD_PRELOAD LD_AUDIT LD_LIBRARY_PATH LD_LIBRARY_PATH_64 \
   PYTHONHOME PYTHONSTARTUP PYTHONPATH PERL5LIB PERLLIB 2>/dev/null || true
 
-: "${OMCONTROL_DATA_DIR:=$HOME/.local/share/omcontrol}"
+: "${OMCONTROL_DATA_DIR:=${XDG_DATA_HOME:-$HOME/.local/share}/omcontrol}"
 export OMCONTROL_DATA_DIR
 mkdir -p "$OMCONTROL_DATA_DIR" 2>/dev/null || true
 

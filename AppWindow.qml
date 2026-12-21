@@ -229,7 +229,7 @@ PanelWindow {
   property var barPrefs: ({ stats: ["cpu", "cputemp"], mode: "name" })
   property bool barPrefsLoaded: false
   property bool perProcNet: true
-  readonly property string dataDir: Quickshell.env("HOME") + "/.local/share/omcontrol"
+  readonly property string dataDir: (Quickshell.env("XDG_DATA_HOME") || (Quickshell.env("HOME") + "/.local/share")) + "/omcontrol"
   readonly property string barStatsPath: dataDir + "/barstats.json"
 
   // Hardened spawner: helpers run under a fixed absolute interpreter through
@@ -243,7 +243,12 @@ PanelWindow {
     "PATH": "/usr/bin:/bin",
     "HOME": Quickshell.env("HOME"),
     "OMCONTROL_DATA_DIR": root.dataDir,
-    "LC_ALL": "C"
+    "LC_ALL": "C",
+    // pactl (mic detection), systemctl --user (service rules) and
+    // notify-send all need the user's runtime dir and session bus. These two
+    // values come from the shell's own environment, never from sampled data.
+    "XDG_RUNTIME_DIR": Quickshell.env("XDG_RUNTIME_DIR"),
+    "DBUS_SESSION_BUS_ADDRESS": Quickshell.env("DBUS_SESSION_BUS_ADDRESS")
   })
   // The reveal action is the one helper that must launch a GUI client, and a
   // GUI client cannot reach the compositor without the session variables that
@@ -776,6 +781,10 @@ PanelWindow {
   }
 
   function confirmedDisable(name) {
+    if (root.isProtected(name)) {
+      root.notifyUser("OmaControl", name + " is a protected system process and can't be disabled.")
+      return
+    }
     // Disabling is persistent and cannot be undone by a restart — always
     // ask for explicit confirmation from the panel level.
     confirmBar.show(name)
@@ -848,11 +857,35 @@ PanelWindow {
     root.eventBadge = unread
   }
 
+  // Protected system processes (compositor, the bar, interpreters, session
+  // plumbing) come from backend/protected-names.txt via sample-json.sh. The
+  // backend refuses them too; checking here gives the user a clear message.
+  function isProtected(name) {
+    var list = (root.sample && root.sample.protected) || []
+    var n = String(name || "").toLowerCase()
+    return n !== "" && list.indexOf(n) >= 0
+  }
+  function notifyUser(headline, body) {
+    if (!root.bar || !root.bar.run) return
+    root.bar.run("omarchy-notification-send --app-name 'OmaControl' -u normal "
+      + Util.shellQuote(headline) + (body ? " " + Util.shellQuote(body) : ""))
+  }
+
   function appAction(action, name) {
-    appActionProc.command = ["/usr/bin/timeout", "-k", "2", "8", "/bin/sh", root.runnerPath, "/bin/sh",
-      Qt.resolvedUrl("backend/app-action.sh").toString().replace("file://", ""),
-      action, name]
-    appActionProc.running = true
+    if (action !== "enable" && root.isProtected(name)) {
+      root.notifyUser("OmaControl", name + " is a protected system process and can't be "
+        + (action === "disable" ? "disabled" : "changed") + " from here.")
+      return
+    }
+    // A fresh Process per call: one shared Process silently ignores a second
+    // click while the first action is still running.
+    var p = oneShotProc.createObject(root, {
+      environment: root.trustedEnv,
+      command: ["/usr/bin/timeout", "-k", "2", "8", "/bin/sh", root.runnerPath, "/bin/sh",
+        Qt.resolvedUrl("backend/app-action.sh").toString().replace("file://", ""),
+        action, name]
+    })
+    if (p) p.running = true
   }
 
   function loadStats(nm) {
@@ -1013,19 +1046,20 @@ PanelWindow {
   function revealPath(path) {
     if (!path || path.charAt(0) !== "/") return false
     var manager = Quickshell.env("OMCONTROL_FILE_MANAGER") || ""
+    var cmd
     if (manager === "nautilus" || manager === "caja") {
-      actionProc.command = ["/usr/bin/setsid", "/usr/bin/timeout", "-k", "2", "10",
+      cmd = ["/usr/bin/setsid", "/usr/bin/timeout", "-k", "2", "10",
                             "/usr/bin/" + manager, "--select", path]
     } else {
       var dir = path
       if (path.indexOf("/") > 0) dir = path.slice(0, path.lastIndexOf("/"))
       if (dir === "") dir = "/"
-      actionProc.command = ["/usr/bin/setsid", "/usr/bin/timeout", "-k", "2", "10",
+      cmd = ["/usr/bin/setsid", "/usr/bin/timeout", "-k", "2", "10",
                             "/usr/bin/gio", "open", dir]
     }
-    actionProc.running = false
-    actionProc.running = true
-    return true
+    var p = oneShotProc.createObject(root, { environment: root.guiEnv, command: cmd })
+    if (p) p.running = true
+    return !!p
   }
 
   // Resolve which path to reveal for a process row: the binary if we could
@@ -1128,8 +1162,10 @@ PanelWindow {
   function runBackend(script, args) {
     var full = ["/usr/bin/timeout", "-k", "2", "8", "/bin/sh", root.runnerPath, "/bin/sh",
                 Qt.resolvedUrl("backend/" + script).toString().replace("file://", "")].concat(args)
-    actionProc.command = full
-    actionProc.running = true
+    // A fresh Process per call (see appAction): focus-browser.sh can run for
+    // ~2s and a shared Process would drop every click made meanwhile.
+    var p = oneShotProc.createObject(root, { environment: root.guiEnv, command: full })
+    if (p) p.running = true
   }
   function markEventRead(id) { root.runBackend("events.sh", ["read", "" + id]) ; missingNsTimer() }
   function markAllEventsRead() { root.runBackend("events.sh", ["read-all"]); missingNsTimer() }
@@ -1244,11 +1280,6 @@ PanelWindow {
     }
   }
 
-  Process {
-    id: appActionProc
-    clearEnvironment: true
-    environment: root.trustedEnv
-  }
   Process {
     id: statsProc
     clearEnvironment: true
@@ -1370,12 +1401,21 @@ PanelWindow {
       metricsPrefsSaveProc.pending = ""
     }
   }
-  Process {
-    id: actionProc
-    clearEnvironment: true
-    // GUI-capable environment: this process launches a desktop file manager,
-    // which needs the Wayland/X/Runtime session variables.
-    environment: root.guiEnv
+  // One-shot helper processes (runBackend / appAction). Each instance
+  // destroys itself once its command has exited. runBackend passes guiEnv:
+  // some helpers launch a desktop file manager / focus a browser, which
+  // needs the Wayland/X/runtime session variables.
+  Component {
+    id: oneShotProc
+    Process {
+      id: osp
+      clearEnvironment: true
+      property bool started: false
+      onRunningChanged: {
+        if (running) osp.started = true
+        else if (osp.started) osp.destroy()
+      }
+    }
   }
   Timer { id: refreshTimer; interval: 5000; repeat: false; running: false
     onTriggered: { if (root.open) sampleProc.running = true }

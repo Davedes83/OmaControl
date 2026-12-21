@@ -25,8 +25,7 @@ import sys
 
 from omc_prefs import DEVICE_TO_SENS, KIND_TO_SENS, normalize_mode
 
-DB = os.environ.get("OMCONTROL_DB") or os.path.expanduser(
-    "~/.local/share/omcontrol/history.db")
+DB = os.environ.get("OMCONTROL_DB") or os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "omcontrol", "history.db")
 
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS events ("
@@ -54,7 +53,7 @@ INSERT_PRIVACY = (
 #     same gating. Place first; shellquote/user-supplied args never reach it.
 PREF_PATH = os.environ.get(
     "OMCONTROL_ALERT_PREFS"
-) or os.path.expanduser("~/.local/share/omcontrol/alert_prefs.json")
+) or os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "omcontrol", "alert_prefs.json")
 DROP_LOG = os.environ.get("OMCONTROL_DROP_LOG")  # when set, log dropped events
 
 # Channel -> alert sensitivity labels now live in omc_prefs (KIND_TO_SENS /

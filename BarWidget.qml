@@ -132,18 +132,35 @@ BarWidget {
   readonly property real openPanelIndicatorWidth: button.labelWidth
   readonly property real openPanelIndicatorHeight: Math.max(Style.space(10), Math.round(Style.bar.iconSlot * 0.55))
 
+  // Manual runs (IPC / menu) always report; the 15s background timer only
+  // speaks up when it actually blocked an app.
+  property bool enforceManual: false
   function enforceRules() {
+    root.enforceManual = true
     if (!enforceProc.running) enforceProc.running = true
   }
 
   function onEnforce(text) {
-    root.refresh()
+    var manual = root.enforceManual
+    root.enforceManual = false
     var killed = 0
+    var names = []
     try {
       var d = JSON.parse(text)
-      killed = (d.killed || []).length
+      var list = d.killed || []
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].pid === undefined) continue   // service mask/unmask entries
+        killed++
+        if (list[i].name && names.indexOf(list[i].name) < 0) names.push(list[i].name)
+      }
     } catch (e) {}
-    root.notify("OmaControl", "Enforced rules — " + killed + " process(es) matched", "normal")
+    if (manual) {
+      root.refresh()
+      root.notify("OmaControl", "Enforced rules — " + killed + " process(es) matched", "normal")
+    } else if (killed > 0) {
+      root.refresh()
+      root.notify("OmaControl", "Blocked disabled app: " + names.join(", "), "normal")
+    }
   }
 
   // ---- Desktop notifications
@@ -253,7 +270,7 @@ BarWidget {
   // interpreter, and an explicit minimal environment. Nothing inherited from
   // the shell's environment (user PATH, LD_*, locale) can influence the
   // collector or let a shadow executable be resolved.
-  readonly property string dataDir: Quickshell.env("HOME") + "/.local/share/omcontrol"
+  readonly property string dataDir: (Quickshell.env("XDG_DATA_HOME") || (Quickshell.env("HOME") + "/.local/share")) + "/omcontrol"
   readonly property string barStatsPath: dataDir + "/barstats.json"
   readonly property string runnerPath: Qt.resolvedUrl("backend/run-capped.sh").toString().replace("file://", "")
   readonly property string prefsPath: Qt.resolvedUrl("backend/prefs.py").toString().replace("file://", "")
@@ -262,7 +279,12 @@ BarWidget {
     "PATH": "/usr/bin:/bin",
     "HOME": Quickshell.env("HOME"),
     "OMCONTROL_DATA_DIR": dataDir,
-    "LC_ALL": "C"
+    "LC_ALL": "C",
+    // pactl (mic detection), systemctl --user (service rules) and
+    // notify-send all need the user's runtime dir and session bus. These two
+    // values come from the shell's own environment, never from sampled data.
+    "XDG_RUNTIME_DIR": Quickshell.env("XDG_RUNTIME_DIR"),
+    "DBUS_SESSION_BUS_ADDRESS": Quickshell.env("DBUS_SESSION_BUS_ADDRESS")
   })
   function capText(text) {
     return typeof text === "string" && text.length > root.maxOutputBytes
@@ -408,6 +430,16 @@ BarWidget {
         }
       }
     }
+  }
+
+  // Disable rules are kill-on-launch: re-check them every 15s even when the
+  // optional omcontrol systemd service is not installed.
+  Timer {
+    id: enforceTimer
+    interval: 15000
+    running: true
+    repeat: true
+    onTriggered: if (!enforceProc.running) enforceProc.running = true
   }
 
   Timer {
@@ -562,6 +594,7 @@ BarWidget {
       Item { width: parent.width; height: Style.space(4) }
 
       MenuItem { glyph: "󰑓"; label: "Refresh"; action: function() { root.refresh() } }
+      MenuItem { glyph: "󰒃"; label: "Enforce rules now"; action: function() { root.enforceRules() } }
     }
   }
 }

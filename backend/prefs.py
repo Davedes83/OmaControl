@@ -28,7 +28,7 @@ def pref_path():
     if p:
         return p
     data_dir = os.environ.get(
-        "OMCONTROL_DATA_DIR", os.path.expanduser("~/.local/share/omcontrol"))
+        "OMCONTROL_DATA_DIR", os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "omcontrol"))
     return os.path.join(data_dir, "barstats.json")
 
 

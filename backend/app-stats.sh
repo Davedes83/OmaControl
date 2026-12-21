@@ -6,7 +6,7 @@ SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 #   {"name":..., "samples":N, "first_ts":S, "last_ts":S,
 #    "max_cpu":maxPct,"avg_cpu":avgPct,"max_mem_mb":maxMB,"avg_mem_mb":avgMB,
 #    "max_gpu":maxPct,"max_io_kbs":maxKBps}
-DATA_DIR="${OMCONTROL_DATA_DIR:-$HOME/.local/share/omcontrol}"
+DATA_DIR="${OMCONTROL_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/omcontrol}"
 DB="${OMCONTROL_DB:-$DATA_DIR/history.db}"
 NAME="$1"
 
@@ -19,6 +19,15 @@ LC_ALL=C NAME="$NAME" python3 - "$DB" <<'PY'
 import json, os, sqlite3, sys
 db, name = sys.argv[1], os.environ["NAME"]
 cores = os.cpu_count() or 1
+total_mb = 0.0
+try:
+    with open("/proc/meminfo") as f:
+        for line in f:
+            if line.startswith("MemTotal:"):
+                total_mb = int(line.split()[1]) / 1024.0
+                break
+except Exception:
+    pass
 con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
 agg = {}
 for (ts, procs,) in con.execute("SELECT ts, procs FROM proc_history ORDER BY ts"):
@@ -30,7 +39,12 @@ for (ts, procs,) in con.execute("SELECT ts, procs FROM proc_history ORDER BY ts"
         if p.get("name") != name:
             continue
         cpu = p.get("cpu", 0) or 0
-        mem = p.get("mem", 0) or 0
+        # rss_mb is resident memory in MB. Snapshots written before it
+        # existed only carry "mem" (% of total RAM): convert those.
+        if p.get("rss_mb") is not None:
+            mem = p.get("rss_mb") or 0
+        else:
+            mem = (p.get("mem", 0) or 0) * total_mb / 100.0
         gpu = p.get("gpu", 0) or 0
         io = p.get("io_kbs", 0) or 0
         if agg.get("max_cpu", -1) < cpu: agg["max_cpu"] = cpu

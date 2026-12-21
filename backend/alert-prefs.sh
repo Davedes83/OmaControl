@@ -18,7 +18,7 @@ SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 #   set-profile <mild|medium|severe> | reset
 # All writes are atomic (same-dir tempfile + fsync + rename) via omc_prefs.py.
 
-DATA_DIR="${OMCONTROL_DATA_DIR:-$HOME/.local/share/omcontrol}"
+DATA_DIR="${OMCONTROL_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/omcontrol}"
 PREFS="${OMCONTROL_ALERT_PREFS:-$DATA_DIR/alert_prefs.json}"
 mkdir -p "$DATA_DIR"
 BACKEND="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"

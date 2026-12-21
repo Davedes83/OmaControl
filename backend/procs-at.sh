@@ -7,7 +7,13 @@ SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 # Outputs [] when no snapshot is within the 150s tolerance (e.g. no data yet).
 
 TS="${1:-0}"
-DATA_DIR="${OMCONTROL_DATA_DIR:-$HOME/.local/share/omcontrol}"
+# Digits only: TS goes into shell arithmetic and SQL.
+case "$TS" in
+  '' | *[!0-9]*) echo "[]"; exit 0 ;;
+esac
+# Strip leading zeros (a leading 0 would be read as octal).
+while :; do case "$TS" in 0?*) TS=${TS#0} ;; *) break ;; esac; done
+DATA_DIR="${OMCONTROL_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/omcontrol}"
 DB="${OMCONTROL_DB:-$DATA_DIR/history.db}"
 
 if [ ! -f "$DB" ]; then

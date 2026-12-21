@@ -7,12 +7,19 @@ SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 #   kind=service, action=disable -> systemctl --user mask the unit (persistent)
 #   (legacy kill rules are honoured as well)
 
-RULES_FILE="${OMCONTROL_RULES:-$HOME/.local/share/omcontrol/rules.json}"
-DATA_DIR="${OMCONTROL_DATA_DIR:-$HOME/.local/share/omcontrol}"
+DATA_DIR="${OMCONTROL_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/omcontrol}"
+RULES_FILE="${OMCONTROL_RULES:-$DATA_DIR/rules.json}"
 DB="${OMCONTROL_DB:-$DATA_DIR/history.db}"
 NOW=$(date +%s)
 DRY_RUN=""
 [ "$1" = "--dry-run" ] && DRY_RUN=1
+
+# The bar (every 15s) and the omcontrol service can both run this; only one
+# pass at a time, the other returns an empty result.
+if [ -z "$DRY_RUN" ]; then
+  exec 7>"$DATA_DIR/.omc_enforce.lock" 2>/dev/null &&
+    flock -n 7 2>/dev/null || { echo '{"killed":[],"errors":[]}'; exit 0; }
+fi
 
 # Reject anything that isn't a plain user unit name: no absolute/relative paths,
 # no leading dot, no whitespace or shell metacharacters, no glob patterns, and
@@ -38,10 +45,17 @@ mask_unit() {
   systemctl --user mask "$1" >/dev/null 2>&1
   systemctl --user stop "$1" >/dev/null 2>&1
 }
+# The unit's state before OmaControl first masked it is kept in
+# $MSTATE_DIR/<unit>; unmasking only starts the unit again if it was running
+# then, so a rule removal never starts something that was stopped before.
 unmask_unit() {
   valid_unit "$1" || return 1
   systemctl --user unmask "$1" >/dev/null 2>&1
-  systemctl --user restart "$1" >/dev/null 2>&1
+  prior=$(cat "$MSTATE_DIR/$1" 2>/dev/null)
+  if [ "$prior" = "active" ]; then
+    systemctl --user start "$1" >/dev/null 2>&1
+  fi
+  rm -f "$MSTATE_DIR/$1"
 }
 
 # Escape a value for embedding inside a JSON double-quoted string: backslash
@@ -75,6 +89,8 @@ EFILE=$(mktemp /tmp/omc_errors.XXXXXX)
 PFILE=$(mktemp /tmp/omc_pfile.XXXXXX)
 CUR_MASKED=$(mktemp /tmp/omc_masked.XXXXXX)
 MSVC_LIST="$DATA_DIR/masked_services"
+MSTATE_DIR="$DATA_DIR/masked_state"
+. "$SELF_DIR/protected.sh"
 trap 'rm -f "$TMP" "$KFILE" "$EFILE" "$LFILE" "$PFILE" "$CUR_MASKED"' EXIT INT TERM
 
 python3 - "$RULES_FILE" >"$TMP" <<'PY'
@@ -108,6 +124,10 @@ grep -v '^$' "$TMP" | sed 's/\r$//' | while IFS='|' read -r kind action pattern;
       # newline in the JSON).
       STATE=$(sh "$(dirname "$0")/unit-state.sh" "$pattern")
       if [ -z "$DRY_RUN" ]; then
+        if [ ! -f "$MSTATE_DIR/$pattern" ]; then
+          mkdir -p "$MSTATE_DIR"
+          printf '%s\n' "$STATE" >"$MSTATE_DIR/$pattern"
+        fi
         mask_unit "$pattern"
         echo "$pattern" >>"$CUR_MASKED"
       fi
@@ -118,15 +138,21 @@ grep -v '^$' "$TMP" | sed 's/\r$//' | while IFS='|' read -r kind action pattern;
     continue
   fi
 
+  # A rule naming a protected process (hand-edited rules.json, or one written
+  # by an older version) is reported and never enforced.
+  if is_protected_name "$pattern"; then
+    printf '%s\n' "{\"pattern\":\"$(esc "$pattern")\",\"error\":\"protected system process, rule ignored\"}" >>"$EFILE"
+    continue
+  fi
+
   if [ -z "$DRY_RUN" ]; then
     # Match on comm AND the full resolved exe basename (comm is truncated to
     # 15 chars; match-pids.sh closes that gap by also matching readlink exe).
     # Deliberately no pgrep -f fallback: a command-line regex match can hit
     # unrelated processes whose argv merely contains the pattern string.
-    PIDS=$(sh "$(dirname "$0")/match-pids.sh" "$pattern")
-    # Drop our own pid so a pattern that matches the enforcement tooling can
-    # never make us kill ourselves.
-    PIDS=$(echo "$PIDS" | grep -vx "$$" | sort -un)
+    # filter_protected_pids drops pid 1, our own ancestors (the bar / systemd
+    # manager that launched us) and any pid whose comm/exe is protected.
+    PIDS=$(sh "$SELF_DIR/match-pids.sh" "$pattern" | grep -vx "$$" | filter_protected_pids | sort -un)
   else
     PIDS=""
   fi
@@ -134,6 +160,7 @@ grep -v '^$' "$TMP" | sed 's/\r$//' | while IFS='|' read -r kind action pattern;
   for pid in $PIDS; do
     [ -z "$pid" ] && continue
     NAME=$(basename "$(readlink /proc/$pid/exe 2>/dev/null)" 2>/dev/null)
+    [ -n "$NAME" ] || IFS= read -r NAME <"/proc/$pid/comm" 2>/dev/null
     NAME=${NAME:-unknown}
     PAT=$(printf '%s' "$pattern" | tr -d '\n\r|')
     printf '%s|%s|%s\n' "$pid" "$(echo "$NAME" | tr -d '\n\r|')" "$PAT" >>"$PFILE"
@@ -151,8 +178,14 @@ if [ -z "$DRY_RUN" ] && [ -s "$PFILE" ]; then
   sleep 1
   while IFS='|' read -r pid name pat; do
     [ -z "$pid" ] && continue
-    [ -d "/proc/$pid" ] || continue
-    kill -KILL "$pid" 2>/dev/null
+    # Every targeted process is logged, including ones that closed politely
+    # on SIGTERM. SIGKILL goes only to a survivor that still matches the
+    # rule: the pid may have been reused by an unrelated process in the gap.
+    if [ -d "/proc/$pid" ]; then
+      if sh "$SELF_DIR/match-pids.sh" "$pat" | grep -qx "$pid"; then
+        kill -KILL "$pid" 2>/dev/null
+      fi
+    fi
     log_block "$pid" "$name" "$pat"
     printf '%s\n' "{\"pid\":$pid,\"name\":\"$(esc "$name")\",\"pattern\":\"$(esc "$pat")\"}" >>"$KFILE"
   done <"$PFILE"
@@ -162,7 +195,8 @@ fi
 # persistent, so without this an enable/rule removal would never take effect.
 # Every unit here is a legitimate-name from the tracked mask list (or a prior
 # valid_unit()); unmask and return the unit to its prior lifecycle.
-if [ -z "$DRY_RUN" ] && [ -f "$MSVC_LIST" ]; then
+if [ -z "$DRY_RUN" ]; then
+  touch "$MSVC_LIST"
   if [ -s "$CUR_MASKED" ]; then
     grep -Fxvf "$CUR_MASKED" "$MSVC_LIST" | while IFS= read -r unit; do
       [ -z "$unit" ] && continue

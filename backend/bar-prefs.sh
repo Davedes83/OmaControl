@@ -4,7 +4,7 @@ SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 # OmaControl bar preferences. Usage: bar-prefs.sh set-show-bell <on|off>
 # ALL writes go through the shared prefs.py store (flock + fsync + atomic
 # rename + schema validation) so bar and app-window writers can't race.
-DATA_DIR="${OMCONTROL_DATA_DIR:-$HOME/.local/share/omcontrol}"
+DATA_DIR="${OMCONTROL_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/omcontrol}"
 FILE="${OMCONTROL_BAR_PREFS:-$DATA_DIR/barstats.json}"
 export OMCONTROL_BAR_PREFS="$FILE"
 mkdir -p "$DATA_DIR"

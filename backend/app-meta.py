@@ -1,7 +1,8 @@
 #!/usr/bin/python3
 """OmaControl app metadata resolver — for each "pid name" line on stdin, fill in
-the app_meta table (publisher, package, verified, description) using pacman /
-flatpak, caching results so resolution only happens once per app ever.
+the app_meta table (publisher, package, verified, description) using the
+system package manager (pacman, dpkg or rpm) / flatpak, caching results so
+resolution only happens once per app ever.
 
 Usage: app-meta.py  (env: OMCONTROL_DB, optional OMCONTROL_RULES)
 stdin:   lines of "PID NAME" for processes currently running
@@ -16,7 +17,7 @@ import subprocess
 import sys
 import time
 
-DB = os.environ.get("OMCONTROL_DB", os.path.expanduser("~/.local/share/omcontrol/history.db"))
+DB = os.environ.get("OMCONTROL_DB", os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "omcontrol", "history.db"))
 NOW = int(time.time())
 
 # Processes we always trust (the platform itself).
@@ -89,12 +90,70 @@ KTHREADS = [
     (r"^memcg.*$", "memcg — memory control-group kernel worker."),
 ]
 
-def sh(args, timeout=12):
+def sh(args, timeout=4):
     try:
         r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
         return (r.stdout or "").strip()
     except Exception:
         return ""
+
+def which(cmd):
+    for d in ("/usr/bin", "/bin", "/usr/sbin", "/sbin"):
+        p = os.path.join(d, cmd)
+        if os.access(p, os.X_OK):
+            return p
+    return ""
+
+# Package backends: the first package manager found on this system.
+PKG_BACKEND = "pacman" if which("pacman") else ("dpkg" if which("dpkg") else ("rpm" if which("rpm") else ""))
+
+def pkg_owner(exe):
+    """Name of the system package that owns `exe`, or "" (no backend / unowned)."""
+    if not exe or not PKG_BACKEND:
+        return ""
+    if PKG_BACKEND == "pacman":
+        m = re.match(r"^.* is owned by (\S+)", sh(["pacman", "-Qo", exe]))
+        return m.group(1) if m else ""
+    if PKG_BACKEND == "dpkg":
+        out = sh(["dpkg", "-S", exe]).splitlines()
+        # "pkg:arch: /path" — diversions print other lines first
+        for line in out:
+            if ": /" in line and not line.startswith("diversion"):
+                return line.split(":", 1)[0].strip()
+        return ""
+    if PKG_BACKEND == "rpm":
+        out = sh(["rpm", "-qf", "--qf", "%{NAME}\n", exe])
+        return out.splitlines()[0] if out and "not owned" not in out else ""
+    return ""
+
+def pkg_details(pkg):
+    """(publisher, description, verified) for an installed package."""
+    if PKG_BACKEND == "pacman":
+        info = sh(["pacman", "-Qi", pkg])
+        packager = re.search(r"^Packager\s*:\s*(.+)$", info, re.M)
+        desc = re.search(r"^Description\s*:\s*(.+)$", info, re.M)
+        publisher = packager.group(1).strip() if packager else pkg
+        # Verified = the package also exists in a configured sync repo (not
+        # a locally built / AUR package).
+        verified = 1 if sh(["pacman", "-Si", pkg]) else 0
+        return publisher, (desc.group(1).strip() if desc else ""), verified
+    if PKG_BACKEND == "dpkg":
+        info = sh(["dpkg-query", "-W", "-f=${Maintainer}\t${binary:Summary}", pkg])
+        maint, _, desc = info.partition("\t")
+        # Verified = apt knows a repository origin for it (not a local .deb).
+        pol = sh(["apt-cache", "policy", pkg])
+        verified = 1 if re.search(r"^\s+\d+\s+(https?|file|cdrom):", pol, re.M) else 0
+        return (maint or pkg), desc, verified
+    if PKG_BACKEND == "rpm":
+        info = sh(["rpm", "-q", "--qf", "%{VENDOR}\t%{SUMMARY}\t%{SIGPGP:pgpsig}%{RSAHEADER:pgpsig}", pkg])
+        parts = info.split("\t")
+        vendor = parts[0] if parts and parts[0] != "(none)" else pkg
+        desc = parts[1] if len(parts) > 1 else ""
+        sig = parts[2] if len(parts) > 2 else ""
+        # Verified = the package carries a signature.
+        verified = 1 if sig and "(none)" not in sig else 0
+        return vendor, desc, verified
+    return pkg, "", 0
 
 def flatpak_info(appid):
     remote = sh(["flatpak", "info", "--show-remote", appid])
@@ -123,8 +182,15 @@ def resolve(name, pid):
     exe = sh(["readlink", f"/proc/{pid}/exe"])
     if not exe:
         exe = sh(["which", name])
-    if name in CORE:
-        return (exe, "", "Omarchy core", CORE_DESC.get(name, "Core system component"), 1, "system")
+    # A core *name* is only trusted when the binary really is the system one:
+    # under /usr and owned by an installed package. A ~/bin/ssh or a copied
+    # "Hyprland" elsewhere falls through to normal (unverified) resolution.
+    base = os.path.basename(exe)
+    same_binary = base == name or (len(name) >= 15 and base.startswith(name))
+    if name in CORE and exe.startswith("/usr/") and same_binary:
+        owner = pkg_owner(exe)
+        if owner:
+            return (exe, owner, "Omarchy core", CORE_DESC.get(name, "Core system component"), 1, "system")
     # Kernel threads have no userspace binary — classify by name.
     for pat, d in KTHREADS:
         m = re.match(pat, name)
@@ -149,22 +215,12 @@ def resolve(name, pid):
         m = re.search(r"flatpak/app/([^/]+)", exe)
         publisher, remote = flatpak_info(m.group(1)) if m else ("Flatpak", "Unknown")
         return (exe, m.group(1) if m else "", publisher, "Flatpak application", 1 if remote and remote != "Unknown" else 0, "flatpak")
-    # pacman-owned binaries
-    q = sh(["pacman", "-Qo", exe])
-    m = re.match(r"^(.*) is owned by (\S+)", q)
-    if m:
-        pkg = m.group(2)
-        info = sh(["pacman", "-Qi", pkg])
-        packager = re.search(r"^Packager\s*:\s*(.+)$", info, re.M)
-        verified_by = re.search(r"^Validated By\s*:\s*(.+)$", info, re.M)
-        desc = re.search(r"^Description\s*:\s*(.+)$", info, re.M)
-        publisher = packager.group(1).strip() if packager else pkg
+    # Package-manager-owned binaries (pacman / dpkg / rpm)
+    pkg = pkg_owner(exe)
+    if pkg:
+        publisher, desc, verified = pkg_details(pkg)
         publisher = re.sub(r"\s*<[^>]*>\s*$", "", publisher).strip() or pkg
-        in_sync = bool(sh(["pacman", "-Si", pkg]))
-        verified = 1 if in_sync else (0 if verified_by and not verified_by.group(1).strip() else (1 if in_sync else 0))
-        if not in_sync:
-            verified = 0
-        return (exe, pkg, publisher[:60], (desc.group(1).strip() if desc else "")[:120], 1 if verified else 0, "pacman")
+        return (exe, pkg, publisher[:60], (desc or "")[:120], 1 if verified else 0, PKG_BACKEND)
     # Last resort — the process-info dictionary (shells, launchers, convenience
     # binaries that no single package cleanly owns).
     desc = describe(name)
@@ -214,7 +270,15 @@ def main():
     if not rows:
         con.close()
         return
+    # The bar runs this under a 10s timeout and a first run can have dozens of
+    # apps to look up. Each app is committed as soon as it is resolved, and the
+    # loop stops after a time budget, so a kill never discards finished work
+    # and the next tick continues where this one stopped.
+    budget = float(os.environ.get("OMC_META_BUDGET", "6"))
+    start = time.monotonic()
     for name, pid in rows.items():
+        if time.monotonic() - start > budget:
+            break
         exe, pkg, publisher, desc, verified, source = resolve(name, pid)
         try:
             con.execute(
@@ -227,7 +291,7 @@ def main():
                 (name, exe or "", pkg or "", publisher or "", desc or "", 1 if verified else 0, source, now, now))
         except sqlite3.Error:
             pass
-    con.commit()
+        con.commit()
     con.close()
 
 if __name__ == "__main__":

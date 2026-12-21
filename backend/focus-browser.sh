@@ -35,9 +35,15 @@ if [ -z "$CLASS" ]; then
   CLASS="(firefox|vivaldi-stable|google-chrome|chromium|brave-browser|microsoft-edge|librewolf|opera|qutebrowser|zen|zen-browser)"
 fi
 
+# Wait (up to ~2s) for a window of that class to exist, then focus it ONCE.
+# Re-dispatching on every iteration would keep yanking focus back to the
+# browser if the user switched away during those two seconds.
 i=0
 while [ "$i" -lt 20 ]; do
-  hyprctl dispatch "hl.dsp.focus({ window = hl.get_window(\"class:$CLASS\") })" >/dev/null 2>&1
+  if hyprctl -j clients 2>/dev/null | grep -Eq "\"class\": *\"$CLASS\""; then
+    hyprctl dispatch "hl.dsp.focus({ window = hl.get_window(\"class:$CLASS\") })" >/dev/null 2>&1
+    exit 0
+  fi
   i=$((i + 1))
   sleep 0.1
 done

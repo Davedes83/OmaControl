@@ -147,7 +147,9 @@ else
   ALERT_PREFS='{"enabled":true,"types":{}}'
 fi
 
-export OMC_DB="$DB" OMC_NOW="$NOW" OMC_DISABLED="$DISABLED" OMC_PREFS="$ALERT_PREFS"
+. "$SELF_DIR/protected.sh"
+OMC_PROTECTED=$(protected_names_json)
+export OMC_DB="$DB" OMC_NOW="$NOW" OMC_DISABLED="$DISABLED" OMC_PREFS="$ALERT_PREFS" OMC_PROTECTED="$OMC_PROTECTED"
 export OMC_BACKEND="$SELF_DIR"
 # Final payload is piped through a hard byte cap as a last resort; a runaway
 # producer must never be able to retain unbounded output in the long-lived
@@ -190,6 +192,9 @@ def norm(n):
 mnorm = {norm(k): v for k, v in meta.items()}
 
 disabled = json.loads(os.environ.get("OMC_DISABLED", "[]"))
+# Badge lookups compare normalized (lowercased) names on both sides, so an
+# app like "Discord" still matches its rule / privacy entry.
+disabled_n = {norm(x) for x in disabled if isinstance(x, str)}
 
 # ---- current permission badges (from privacy_state.json: dev|pid|name)
 perms = defaultdict(list)
@@ -199,7 +204,7 @@ try:
             parts = line.strip().split("|")
             if len(parts) < 3:
                 continue
-            dev, pid, name = parts[0], parts[1], parts[2]
+            dev, pid, name = parts[0], parts[1], norm(parts[2])
             if dev == "camera" and "camera" not in perms[name]:
                 perms[name].append("camera")
             elif dev == "microphone" and "mic" not in perms[name]:
@@ -220,8 +225,8 @@ def enrich(names):
             "desc": m.get("desc", ""),
             "exe": m.get("exe", ""),
             "pkg": m.get("pkg", ""),
-            "perms": perms.get(nm, []),
-            "disabled": nm in disabled,
+            "perms": perms.get(norm(nm), []),
+            "disabled": norm(nm) in disabled_n,
         }
     return out
 
@@ -251,7 +256,7 @@ for p in p_list0:
     pp["name"] = p.get("name") or "unknown"
     pp["publisher"] = m.get("publisher", "Unknown")
     pp["verified"] = m.get("verified", 0)
-    pp.update({"perms": perms.get(nm, []), "instances": counts[nm], "disabled": nm in disabled,
+    pp.update({"perms": perms.get(nm, []), "instances": counts[nm], "disabled": nm in disabled_n,
                "source": m.get("source", "unknown"), "desc": m.get("desc", ""),
                "exe": m.get("exe", ""), "pkg": m.get("pkg", "")})
     p_list.append(pp)
@@ -303,9 +308,9 @@ for nm, m in sorted(meta.items()):
     inst["desc"] = m["desc"]
     inst["exe"] = m.get("exe", "")
     inst["pkg"] = m.get("pkg", "")
-    inst["disabled"] = nm in disabled
+    inst["disabled"] = norm(nm) in disabled_n
     inst["running"] = norm(nm) in running_names
-    inst["perms"] = perms.get(nm, [])
+    inst["perms"] = perms.get(norm(nm), [])
     catalog.append(inst)
 catalog.sort(key=lambda x: (not x["running"], x["name"].lower()))
 catalog = catalog[:150]
@@ -334,6 +339,10 @@ def update_alert(kind, firing, severity, msg, ts, priv=False, hold=None):
     st = state.get(kind, {})
     on = bool(st.get("on"))
     since = st.get("since")
+    # The hold window counts from the most recent tick the alert fired, not
+    # from when it started: a long alert stays up for `hold` seconds after it
+    # stops, and a short spike clears `hold` seconds after it ends.
+    last = st.get("last") or since
     last_msg = st.get("msg", "")
     if hold is None:
         hold = TH_HOLD
@@ -341,9 +350,10 @@ def update_alert(kind, firing, severity, msg, ts, priv=False, hold=None):
         if not on or not since:
             since = ts
         on = True
+        last = ts
         last_msg = msg
     elif on:
-        age = NOW - (since or ts)
+        age = NOW - (last or ts)
         if age < 0 or age >= hold:
             on = False
     if on and (msg or not any(a["kind"] == kind for a in alerts)) and \
@@ -353,6 +363,8 @@ def update_alert(kind, firing, severity, msg, ts, priv=False, hold=None):
     state[kind] = {"on": on}
     if since is not None:
         state[kind]["since"] = since
+    if on and last is not None:
+        state[kind]["last"] = last
     state[kind]["msg"] = last_msg
 
 mrows = con.execute("SELECT ts, cpu_pct, mem_used_mb, mem_total_mb, gpu_pct FROM metrics "
@@ -497,6 +509,7 @@ print(json.dumps({
     "alert_profile": ALERT_PROFILE,
     "alert_thresholds": {k: float(v) for k, v in TH.items()},
     "disabled": disabled,
+    "protected": jload(os.environ.get("OMC_PROTECTED", "[]"), []),
     "perms": {k: v for k, v in perms.items()},
 }))
 PY

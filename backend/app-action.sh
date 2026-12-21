@@ -12,7 +12,7 @@ SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 #   disable -> persistent rule: kill now + enforce kill-on-launch from now on
 #   enable  -> remove the persistent disable rule
 
-DATA_DIR="${OMCONTROL_DATA_DIR:-$HOME/.local/share/omcontrol}"
+DATA_DIR="${OMCONTROL_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/omcontrol}"
 RULES_FILE="${OMCONTROL_RULES:-$DATA_DIR/rules.json}"
 DB="${OMCONTROL_DB:-$DATA_DIR/history.db}"
 mkdir -p "$DATA_DIR"
@@ -63,45 +63,73 @@ PY
   } 9>"$RULES_FILE.lock"
 }
 
+# Refuse anything on the protected list (compositor, the bar, interpreters,
+# session plumbing). "enable" stays allowed so a legacy rule can be removed.
+. "$SELF_DIR/protected.sh"
 case "$ACTION" in
-  kill)
-    PIDS=$(sh "$(dirname "$0")/match-pids.sh" "$NAME")
-    [ -n "$PIDS" ] && kill -TERM $PIDS 2>/dev/null
-    log_event "user_kill" "Terminated $NAME"
+  enable) ;;
+  *)
+    if is_protected_name "$NAME"; then
+      echo "refused: $NAME is a protected system process" >&2
+      exit 3
+    fi
     ;;
-  killall)
-    PIDS=$(sh "$(dirname "$0")/match-pids.sh" "$NAME")
-    [ -n "$PIDS" ] && kill -KILL $PIDS 2>/dev/null
-    log_event "user_kill" "Force-killed $NAME"
-    ;;
-  stop)
-    PIDS=$(sh "$(dirname "$0")/match-pids.sh" "$NAME")
-    [ -n "$PIDS" ] && kill -STOP $PIDS 2>/dev/null
-    log_event "user_pause" "Paused $NAME"
-    ;;
-  cont)
-    PIDS=$(sh "$(dirname "$0")/match-pids.sh" "$NAME")
-    [ -n "$PIDS" ] && kill -CONT $PIDS 2>/dev/null
-    log_event "user_resume" "Resumed $NAME"
-    ;;
-  fast)
-    PIDS=$(sh "$(dirname "$0")/match-pids.sh" "$NAME")
-    [ -n "$PIDS" ] && renice -n -5 -p $PIDS >/dev/null 2>&1
-    log_event "user_priority" "Priority boost applied to $NAME"
-    ;;
-  slow)
-    PIDS=$(sh "$(dirname "$0")/match-pids.sh" "$NAME")
-    [ -n "$PIDS" ] && renice -n 5 -p $PIDS >/dev/null 2>&1
-    log_event "user_priority" "Priority drop applied to $NAME"
-    ;;
+esac
+
+# Signal targets: matching pids minus pid 1, our own ancestors and anything
+# whose comm/exe is protected (a pattern can collide with a protected binary).
+target_pids() {
+  sh "$SELF_DIR/match-pids.sh" "$NAME" | filter_protected_pids | tr '\n' ' '
+}
+
+# send <signal> <event-type> <message>: log only if at least one pid was signalled.
+send() {
+  sig="$1" type="$2" msg="$3"
+  PIDS=$(target_pids)
+  # Nothing running is not an error (idempotent), but nothing is logged either.
+  [ -n "${PIDS% }" ] || { echo "no running process named $NAME" >&2; return 0; }
+  # shellcheck disable=SC2086
+  if kill "-$sig" $PIDS 2>/dev/null; then
+    log_event "$type" "$msg"
+    return 0
+  fi
+  echo "failed to signal $NAME" >&2
+  return 1
+}
+
+# renice <delta> <type> <ok-msg>: lowering a nice value (a boost) needs root
+# (CAP_SYS_NICE); report that instead of claiming success.
+do_renice() {
+  delta="$1" type="$2" msg="$3"
+  PIDS=$(target_pids)
+  # Nothing running is not an error (idempotent), but nothing is logged either.
+  [ -n "${PIDS% }" ] || { echo "no running process named $NAME" >&2; return 0; }
+  # shellcheck disable=SC2086
+  if renice -n "$delta" -p $PIDS >/dev/null 2>&1; then
+    log_event "$type" "$msg"
+    return 0
+  fi
+  log_event "user_priority" "Priority change for $NAME failed (raising priority needs root)"
+  echo "renice failed for $NAME (raising priority needs root)" >&2
+  return 1
+}
+
+case "$ACTION" in
+  kill)    send TERM user_kill "Terminated $NAME" ;;
+  killall) send KILL user_kill "Force-killed $NAME" ;;
+  stop)    send STOP user_pause "Paused $NAME" ;;
+  cont)    send CONT user_resume "Resumed $NAME" ;;
+  fast)    do_renice -5 user_priority "Priority boost applied to $NAME" ;;
+  slow)    do_renice 5 user_priority "Priority drop applied to $NAME" ;;
   disable)
-    rules_set_state on
-    PIDS=$(sh "$(dirname "$0")/match-pids.sh" "$NAME")
-    [ -n "$PIDS" ] && kill -KILL $PIDS 2>/dev/null
+    rules_set_state on >/dev/null || { echo "could not write $RULES_FILE" >&2; exit 1; }
+    PIDS=$(target_pids)
+    # shellcheck disable=SC2086
+    [ -n "${PIDS% }" ] && kill -KILL $PIDS 2>/dev/null
     log_event "user_disable" "Disabled $NAME (blocked from launching)"
     ;;
   enable)
-    rules_set_state off
+    rules_set_state off >/dev/null || { echo "could not write $RULES_FILE" >&2; exit 1; }
     log_event "user_enable" "Re-enabled $NAME"
     ;;
   *)
@@ -109,4 +137,3 @@ case "$ACTION" in
     exit 1
     ;;
 esac
-exit $?
