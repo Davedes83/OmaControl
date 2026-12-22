@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "davedes.omcontrol",
   "name": "OmaControl",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "author": "davedes",
   "license": "MIT",
-  "description": "Advanced task manager with historical resource monitoring, process enforcement, privacy alerts, and plain-language process identification",
+  "description": "Shows what your computer is doing and why it is slow: quick view from the bar, 30 days of history, hardware details, process control and privacy alerts",
   "kinds": ["bar-widget"],
   "entryPoints": {
     "barWidget": "BarWidget.qml"

@@ -30,10 +30,10 @@
 #
 # R accepts 5m/10m/30m/1h/6h/24h/3d. M = cpu|mem|gpu|gtemp|ctemp.
 # TS = epoch seconds. Prune windows default to the collector's retention
-# (7d metrics / 1d proc_history / 14d events) unless overridden.
+# (7d metrics / 1d proc_history / 30d events) unless overridden.
 
 set -u
-SNIPS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SNIPS_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 . "$SNIPS_DIR/backend/bootstrap.sh"
 DB="${OMCONTROL_DB:-$OMCONTROL_DATA_DIR/history.db}"
 
@@ -172,7 +172,7 @@ do_prune() {
   require_db
   local keep_metrics="${OMCONTROL_RETENTION_METRICS:-604800}"
   local keep_procs="${OMCONTROL_RETENTION_PROCS:-86400}"
-  local keep_events="${OMCONTROL_RETENTION_EVENTS:-1209600}"
+  local keep_events="${OMCONTROL_RETENTION_EVENTS:-2592000}"
   while [ $# -gt 0 ]; do
     case "$1" in
       --metrics) shift; require_int "$1"; keep_metrics="$1" ;;
@@ -187,7 +187,7 @@ do_prune() {
     DELETE FROM metrics WHERE ts < $((now - keep_metrics));
     DELETE FROM proc_history WHERE ts < $((now - keep_procs));
     DELETE FROM events WHERE ts < $((now - keep_events));" || exit 1
-  # privacy_events is created lazily by privacy.sh on older databases (and
+  # privacy_events is created lazily by older versions (and
   # by bootstrap_tables on fresh ones); only delete when it exists.
   if [ "$(sqlite3 -cmd ".timeout 1500" "$DB" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='privacy_events';" 2>/dev/null)" != "0" ]; then
     sqlite3 -cmd ".timeout 1500" "$DB" "DELETE FROM privacy_events WHERE ts < $((now - keep_events));" || exit 1

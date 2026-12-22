@@ -2,8 +2,7 @@
 # OmaControl schema helpers — versioned DDL plus idempotent repair for the
 # plugin's SQLite history database.
 #
-# Sourced by backend/collect.sh (as rendered by the plugin's own /bin/sh
-# runner) and by tests/schema-tests.sh. Nothing here performs filesystem or
+# Sourced by backend/engine.py at startup (through /bin/sh) and by tests/schema-tests.sh. Nothing here performs filesystem or
 # network work beyond sqlite3 calls; every statement is idempotent (CREATE
 # ... IF NOT EXISTS, ALTER with ignored errors), so re-running against a
 # partially-migrated DB converges instead of failing.
@@ -16,7 +15,7 @@ SCHEMA_VERSION=5
 
 # The objects schema_repair() verifies: four base tables plus three
 # indexes = 7 required objects. bootstrap_tables() also creates
-# privacy_events (idempotent), which privacy.sh otherwise creates lazily;
+# privacy_events (idempotent), which older versions created lazily;
 # it stays out of the required count so existing v5 databases are not
 # forced through a migration just for it — prune/clear guard on it.
 REQUIRED_BASE_TABLES="'metrics','proc_history','app_meta','events'"
@@ -118,7 +117,7 @@ schema_repair() {
     # Drop the legacy marker once the schema converges; version is authoritative.
     rm -f "${DB}.schema_mark_v4"
 
-    # One-time WAL switch (persistent per-DB): readers (sample-json, rollups,
+    # One-time WAL switch (persistent per-DB): readers (engine, CLI,
     # omcontrol CLI) no longer block on the collector's writes and vice versa.
     WAL_MARK="$DATA_DIR/.omc_wal_on"
     if [ ! -f "$WAL_MARK" ]; then

@@ -181,6 +181,17 @@ def resolve(name, pid):
     """Return (exe, pkg, publisher, desc, verified, source)."""
     exe = sh(["readlink", f"/proc/{pid}/exe"])
     if not exe:
+        # Another user's process: the kernel hides its binary. For root's own
+        # services the command line is good enough to find the package; for
+        # anyone else it is not, because a program can write what it likes there.
+        args = cmdline_of(pid)
+        try:
+            by_root = os.stat(f"/proc/{pid}").st_uid == 0
+        except OSError:
+            by_root = False
+        if by_root and args and args[0].startswith("/usr/") and os.path.basename(args[0]) == name and os.path.isfile(args[0]):
+            exe = args[0]
+    if not exe:
         exe = sh(["which", name])
     # A core *name* is only trusted when the binary really is the system one:
     # under /usr and owned by an installed package. A ~/bin/ssh or a copied

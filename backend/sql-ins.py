@@ -57,7 +57,7 @@ PREF_PATH = os.environ.get(
 DROP_LOG = os.environ.get("OMCONTROL_DROP_LOG")  # when set, log dropped events
 
 # Channel -> alert sensitivity labels now live in omc_prefs (KIND_TO_SENS /
-# DEVICE_TO_SENS), shared with unread.sh so the bell count and the toast
+# DEVICE_TO_SENS), shared with the engine so the bell count and the toast
 # funnel can never drift apart.
 
 TOAST_SUMMARY = {

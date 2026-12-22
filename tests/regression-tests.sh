@@ -32,7 +32,7 @@ trap cleanup EXIT INT TERM
 
 # Copy the python3 binary under an arbitrary (possibly quote-bearing) name:
 # /proc/<pid>/exe then reports that basename, which is how a real hostile
-# process name reaches privacy.sh/enforce.sh.
+# process name reaches the engine and enforce.sh.
 make_evil_bin() {
   cp "$(readlink -f "$(command -v python3)")" "$1"
 }
@@ -163,13 +163,13 @@ PY
 check_eq "enforce: quote-bearing app name stays valid JSON" "0" "$?"
 
 # ---------------------------------------------------- privacy JSON esc ---
-# Needs a real camera device for fuser to report our holder process; CI
+# Needs a real camera device for the engine to find our holder process; CI
 # runners have none, so this one check self-skips there.
 #
 # Opt-in only (OMCONTROL_TEST_CAMERA=1): it really opens /dev/video0, and a
 # running OmaControl sees that system-wide and logs genuine `evil"cam` camera
 # events into the user's own Events list on every local test run.
-if [ "${OMCONTROL_TEST_CAMERA:-}" = "1" ] && [ -c /dev/video0 ] && command -v fuser >/dev/null 2>&1; then
+if [ "${OMCONTROL_TEST_CAMERA:-}" = "1" ] && [ -c /dev/video0 ]; then
   mkdir -p "$T/priv"
   EVILCAM="$T/priv/evil\"cam"
   make_evil_bin "$EVILCAM"
@@ -177,7 +177,7 @@ if [ "${OMCONTROL_TEST_CAMERA:-}" = "1" ] && [ -c /dev/video0 ] && command -v fu
   SLEEPER_PID=$!
   sleep 1
   OMCONTROL_DATA_DIR="$T/priv" OMCONTROL_DB="$T/priv/h.db" \
-    run_interp "$ROOT/backend/privacy.sh" >"$T/priv/out.json" 2>"$T/priv/err.txt"
+    python3 "$ROOT/backend/engine.py" --privacy >"$T/priv/out.json" 2>"$T/priv/err.txt"
   kill -9 "$SLEEPER_PID" 2>/dev/null
   SLEEPER_PID=""
   python3 - "$T/priv/out.json" <<'PY'

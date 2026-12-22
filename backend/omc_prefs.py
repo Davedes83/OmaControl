@@ -2,7 +2,7 @@
 """OmaControl shared alert-prefs helpers (sensitivities + resource thresholds).
 
 Single source of truth for alert semantics so alert-prefs.sh (editing),
-sql-ins.py (toast gating), sample-json.sh (hysteresis thresholds), collect.sh
+sql-ins.py (toast gating), engine.py (thresholds)
 (bar thresholds), and the QML UI (Model.js reading the emitted resolved
 thresholds) can never drift apart.
 
@@ -31,7 +31,7 @@ def normalize_mode(v, sens):
 
 
 # DB event "type" -> alert sensitivity label. Was maintained separately in
-# unread.sh (SENS) and sql-ins.py (TOAST_TYPE); one table here so both read
+# omc_feed.py and sql-ins.py (TOAST_TYPE); one table here so both read
 # the same mapping.
 KIND_TO_SENS = {
     "app_launch": "New App Launch",
@@ -59,7 +59,7 @@ DEVICE_TO_SENS = {
 # ---- resource alert thresholds ------------------------------------------
 
 # Default thresholds ("medium" profile): the values that shipped hardcoded in
-# Model.js and sample-json.sh before they became configurable. "mild" relaxes
+# several files before they became configurable. "mild" relaxes
 # them (fewer bells), "severe" tightens them (earlier warnings). Per-metric
 # overrides in the stored prefs ("thresholds" object) always win over the
 # profile so a user can tune one value without leaving the profile.
@@ -141,7 +141,7 @@ def alert_profile(d):
 # ---- alert_prefs.json access --------------------------------------------
 # Reads and writes both go through these helpers. Writes are atomic
 # (tempfile in the same directory + fsync + rename) so a crash mid-write can
-# never leave a torn JSON file for sample-json.sh / sql-ins.py / unread.sh /
+# never leave a torn JSON file for engine.py / sql-ins.py /
 # collect.sh to choke on. Reads of a corrupt file warn on stderr and preserve
 # a backup (path.corrupt) before degrading to defaults, so user prefs are
 # never silently erased.

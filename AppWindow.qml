@@ -12,6 +12,7 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
+import "ui"
 
 // OmaControl standalone app window (theme-aware). Shown via IPC openApp/closeApp.
 //
@@ -35,6 +36,43 @@ PanelWindow {
   id: root
   property bool open: false
   property bool compact: false
+  property var openMenu: null         // the sort menu that is open, if any
+
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+  // Text in the chosen language, with %1..%9 filled in from args.
+  function tr(key, args) {
+    var v = strings.t(key)
+    return args === undefined ? v : root.fillIn(v, args)
+  }
+  function fillIn(text, args) {
+    return String(text).replace(/%([1-9])/g, function(m, n) { return args[n - 1] !== undefined ? String(args[n - 1]) : m })
+  }
+  // Insights arrive in English with a key and their numbers, so they can be
+  // shown in any language the catalogs cover.
+  function insightTitle(i) {
+    var k = "insight." + i.key, v = strings.t(k, "")
+    return v ? root.fillIn(v, i.args || []) : (i.title || "")
+  }
+  function insightDetail(i) {
+    var k = "insight." + i.key + ".detail", v = strings.t(k, "")
+    return v && i.detail ? root.fillIn(v, i.args || []) : (i.detail || "")
+  }
+  function levelColor(level) {
+    return level === "critical" ? root.urgent : level === "warn" ? root.warn : level === "info" ? root.info : root.ok
+  }
+  function levelIcon(level) {
+    return level === "ok" ? "\uf058" : level === "info" ? "\uf05a" : "\uf071"
+  }
+  function openHardware(page) {
+    root.hwPage = page
+    root.activeTab = 6
+  }
+  // Where an insight leads when it is clicked.
+  function openInsight(i) {
+    var m = { cpu: "cpu", ctemp: "sensors", mem: "mem", disk: "storage", battery: "battery" }[i.metric]
+    if (i.app && root.showDetails(i.app)) return
+    if (m) root.openHardware(m)
+  }
   property string layerNamespace: "omarchy-omacontrol-app"
   // Bar context property (injected by BarWidget after load). Needed because
   // PanelWindow loaded via Loader doesn't reliably inherit the shell's bar
@@ -73,8 +111,10 @@ PanelWindow {
   readonly property color muted: Commons.Color.muted
   readonly property color surface: Commons.Color.popups.background
   readonly property color surfaceBorder: Commons.Color.popups.border
-  readonly property color dim1: Qt.darker(fg, 1.35)
-  readonly property color dim2: Qt.darker(fg, 1.7)
+  // Quieter text steps toward the background. Darkening the foreground only
+  // works on dark themes: on a light one it made "quiet" text the boldest.
+  readonly property color dim1: root.mixColor(fg, surface, root.lightTheme ? 0.12 : 0.28)
+  readonly property color dim2: root.mixColor(fg, surface, root.lightTheme ? 0.24 : 0.44)
   readonly property color accentSoft: Qt.rgba(accent.r, accent.g, accent.b, 0.14)
 
   // ---- Semantic palette -------------------------------------------------
@@ -116,9 +156,11 @@ PanelWindow {
     return root.tinted(root.avatarHues[h % root.avatarHues.length])
   }
 
-  readonly property color ok: root.tinted("#3FB950")
-  readonly property color warn: root.tinted("#D29922")
-  readonly property color info: root.tinted("#58A6FF")
+  // On a light theme the usual green and amber are too pale to read as text.
+  readonly property bool lightTheme: root.surface.r * 0.3 + root.surface.g * 0.59 + root.surface.b * 0.11 > 0.55
+  readonly property color ok: root.tinted(root.lightTheme ? "#1A7F37" : "#3FB950")
+  readonly property color warn: root.tinted(root.lightTheme ? "#9A6700" : "#D29922")
+  readonly property color info: root.tinted(root.lightTheme ? "#0969DA" : "#58A6FF")
   readonly property color action: root.tinted("#BC8CFF")
   readonly property color danger: root.urgent
   readonly property color neutral: root.muted
@@ -168,14 +210,27 @@ PanelWindow {
   readonly property var cardBorderSpec: Border.flat(Qt.rgba(surfaceBorder.r, surfaceBorder.g, surfaceBorder.b, 0.55), 1)
   readonly property var tipBorderSpec: Border.localOrSurfaceSpec("tooltip", "border", Commons.Color.tooltip.border, Commons.Color.tooltip.border, Style.normalBorderWidth)
 
-  // ---- Data (DB snapshot via sample-json.sh) ----
-  property var sample: ({ cpu: 0, mem: 0, gpu: 0, procs: 0, disk: 0, disk_r: 0, disk_w: 0,
-                          net_rx_kbs: 0, net_tx_kbs: 0,
-                          history_1h: [], history_6h: [], history_1d: [],
-                          p_list: [], snaps: [], apps: [], catalog: [],
-                          alerts: [], events: [], alert_prefs: {},
-                          alert_profile: "medium", alert_thresholds: {},
-                          disabled: [], perms: {} })
+  // ---- Data, pushed by backend/engine.py ----
+  // Split by how often it changes, so a new reading every second never makes
+  // the charts and lists recompute:
+  //   live    the current numbers, every second
+  //   hw      cores, sensors, fans and drives, every second
+  //   apps    running apps with their processes, every second
+  //   hist    chart series, one new point every 10 seconds
+  //   snaps   which processes were busy, one entry per minute
+  //   sample  events, catalog and settings, only when they change
+  property var host: null        // the bar widget, which owns the connection
+  property var live: ({})
+  property var hw: ({ cores: [], sensors: [], fans: [], drives: [] })
+  property var apps: []
+  property var liveAlerts: []
+  property var hist: ({ history_1h: [], history_6h: [], history_1d: [], history_7d: [], history_30d: [] })
+  property var snaps: []
+  property var report: null
+  property var detailRows: ({ secs: 0, rows: [] })
+  property var sample: ({ catalog: [], events: [], alert_prefs: {}, alert_profile: "medium",
+                          alert_thresholds: {}, disabled: [], protected: [], baseline: null })
+  readonly property real memPct: root.live.mem_total_mb > 0 ? root.live.mem_used_mb * 100 / root.live.mem_total_mb : 0
   property string selMetric: "cpu"
   property int chartWindow: 3600
 
@@ -206,13 +261,15 @@ PanelWindow {
     return m + "m"
   }
   readonly property string statusText: {
-    var parts = []
-    if (root.sample.host) parts.push(root.sample.host)
-    if (root.sample.uptime_s) parts.push("up " + root.fmtUptime(root.sample.uptime_s + Math.max(0, root.nowSec - (root.sample.last_ts || root.nowSec))))
-    var age = root.sample.last_ts ? root.nowSec - root.sample.last_ts : -1
-    if (age < 0) parts.push("waiting for data")
-    else if (age <= 10) parts.push("live")
-    else parts.push("last sample " + root.fmtUptime(age) + " ago")
+    // Kept short: the tabs start right after it. nowSec can trail the newest
+    // reading by a second, which still counts as live.
+    if (!root.live.ts) return "waiting for data"
+    var age = root.nowSec - root.live.ts
+    if (age > 10) return "last sample " + (age < 60 ? age + "s" : root.fmtUptime(age)) + " ago"
+    var parts = [], host = String(root.sample.host || "")
+    if (host) parts.push(host.length > 10 ? host.slice(0, 9) + "\u2026" : host)
+    if (root.live.uptime_s) parts.push("up " + root.fmtUptime(root.live.uptime_s))
+    parts.push("live")
     return parts.join("  \u00b7  ")
   }
   Timer {
@@ -230,17 +287,28 @@ PanelWindow {
   readonly property var chartPts: root.chartPtsRaw
 
   property int activeTab: 0
+  // Left to right as shown; the ids are what `omcontrol app tab N` and
+  // keybindings use, so they stay what they always were.
+  readonly property var tabs: [
+    { id: 0, key: "activity", icon: "\uf201" }, { id: 5, key: "insights", icon: "\uf0eb" },
+    { id: 1, key: "apps", icon: "\uf00a" }, { id: 6, key: "hardware", icon: "\uf2db" },
+    { id: 3, key: "events", icon: "\uf017" }, { id: 2, key: "alerts", icon: "\uf0f3" },
+    { id: 4, key: "settings", icon: "\uf013" }
+  ]
   property string search: ""
   property var drillProcs: null
   property real drillTs: 0
   property var rangeSummary: null
   property var filteredProcs: []
-  property bool sampleProcRunning: false
+  property bool helpOpen: false
+  property string hwPage: "cpu"
+  onDrillProcsChanged: root.renderList()
   property var filteredApps: []
   property string appSearch: ""
   property string activityFilter: "all"
   property string procSort: "cpu"
   property string appSort: "cpu"
+  property bool sortNow: false
   property bool showDisabledOnly: false
   property var dismissedAlerts: []
   property string alertFilter: "all"
@@ -413,7 +481,10 @@ PanelWindow {
     var ev = root.sample.events || []
     var out = []
     for (var i = 0; i < ev.length; i++) {
-      if (!alertsOn) continue
+      var sys = (ev[i].kind || "").indexOf("system_") === 0
+      if (!alertsOn && !sys) continue
+      // A week of app starts would hide the line; keep the milestones.
+      if (root.chartWindow > 86400 && !sys && (ev[i].kind || "").indexOf("_spike") < 0) continue
       if (!root.chartShown(root.sensitivityForKind(ev[i].kind))) continue
       out.push(ev[i])
     }
@@ -442,16 +513,54 @@ PanelWindow {
     "App Activity": "Sustained CPU, memory or GPU pressure from an app"
   })
 
+  // Compact shows one chart and nothing else, so it always sits on Activity,
+  // and anything that needs room brings the full window back.
+  readonly property var compactMetrics: ["cpu", "mem", "gpu", "procs", "disk", "net"]
+  // Whether the header has room for "Compact" beside the labelled tabs.
+  FontMetrics { id: compactFm; font.family: root.contentFontFamily; font.pixelSize: Style.font.body }
+  // Measured with the real texts, since some languages need far more room.
+  readonly property real tabsW: {
+    var t = compactFm.height * 0
+    for (var i = 0; i < root.tabs.length; i++) t += Math.ceil(compactFm.advanceWidth(root.tr("tab." + root.tabs[i].key))) + Style.space(41)
+    return t
+  }
+  readonly property real titleW: Style.space(285)
+  readonly property bool wideHeader: root.titleW + root.tabsW + Style.space(90) + compactFm.advanceWidth(root.tr("window.compact")) < card.width
+  function setCompact(on) {
+    if (on) {
+      root.activeTab = 0
+      root.detailApp = null
+      root.eventDetail = null
+      root.rangeSummary = null
+      root.drillProcs = null
+      root.helpOpen = false
+    }
+    root.compact = on
+  }
+  // A step much longer than usual means the computer was off, asleep or not
+  // being recorded: charts leave it empty instead of drawing a line across.
+  function gapFor(pts) {
+    var steps = []
+    for (var i = 1; i < pts.length; i++) steps.push(pts[i].ts - pts[i - 1].ts)
+    if (!steps.length) return 1e9
+    steps.sort(function(a, b) { return a - b })
+    return Math.max(120, steps[Math.floor(steps.length / 2)] * 3)
+  }
+  function liveText(key) {
+    var r = key === "disk" ? root.fmtRate((root.live.disk_r || 0) + (root.live.disk_w || 0))
+          : key === "net" ? root.fmtRate((root.live.net_rx_kbs || 0) + (root.live.net_tx_kbs || 0)) : null
+    if (r) return r.v + " " + r.u
+    return Commons.I18n.formatNumber(root.liveValue(key), 0) + (key === "procs" ? "" : "%")
+  }
   function liveValue(key) {
     switch (key) {
-      case "cpu": return Math.round(root.sample.cpu * 10) / 10
-      case "mem": return root.sample.mem
-      case "gpu": return root.sample.gpu
-      case "procs": return root.sample.procs
-      case "disk": return root.sample.disk
-      case "net": return "\u2193 " + root.fmtNet(root.sample.net_rx_kbs) + "   \u2191 " + root.fmtNet(root.sample.net_tx_kbs)
-      case "ctemp": return root.sample.ctemp || 0
-      case "gtemp": return root.sample.gtemp || 0
+      case "cpu": return root.live.cpu_pct || 0
+      case "mem": return root.memPct
+      case "gpu": return root.live.gpu_pct || 0
+      case "procs": return root.live.proc_count || 0
+      case "disk": return root.live.disk_io || 0
+      case "ctemp": return root.live.cpu_temp || 0
+      case "gtemp": return root.live.gpu_temp || 0
     }
     return 0
   }
@@ -508,6 +617,16 @@ PanelWindow {
   }
   property bool showSystemThreads: false
   property int hiddenSystemCount: 0
+  // A known zero is shown as 0; the dash means there is no reading, as for
+  // another user's process or a connection the kernel keeps no count of.
+  function cellRate(v, known) {
+    v = Number(v) || 0
+    return v >= 1 ? root.fmtNet(v) : !known ? "\u2013" : v > 0.05 ? "<1K" : "0"
+  }
+  function cellMem(row) {
+    var mb = row.rss_mb !== undefined ? row.rss_mb : (row.mem || 0) * (root.live.mem_total_mb || 0) / 100
+    return mb >= 1 ? Model.fmtMemShort(mb) : mb > 0 ? "<1M" : "\u2013"
+  }
   // Table cells: a zero reads as a quiet dash instead of a column of "0%".
   function cellColor(v) { return (Number(v) || 0) > 0 ? root.dim1 : root.softColor(root.dim2, 0.55) }
 
@@ -527,10 +646,16 @@ PanelWindow {
     return out
   }
 
+  function historyFor(windowSecs) {
+    return (windowSecs <= 3600 ? root.hist.history_1h
+          : windowSecs <= 21600 ? root.hist.history_6h
+          : windowSecs <= 86400 ? root.hist.history_1d
+          : windowSecs <= 604800 ? root.hist.history_7d
+          : root.hist.history_30d) || []
+  }
+
   function seriesFor(metric, windowSecs) {
-    var list = windowSecs <= 3600 ? root.sample.history_1h
-             : windowSecs <= 21600 ? root.sample.history_6h
-             : root.sample.history_1d
+    var list = root.historyFor(windowSecs)
     var minTs = list.length ? list[list.length - 1].ts - windowSecs : 0
     var pts = []
     for (var i = 0; i < list.length; i++) {
@@ -552,9 +677,7 @@ PanelWindow {
   }
 
   function tempSeriesFor(windowSecs) {
-    var list = windowSecs <= 3600 ? root.sample.history_1h
-             : windowSecs <= 21600 ? root.sample.history_6h
-             : root.sample.history_1d
+    var list = root.historyFor(windowSecs)
     var minTs = list.length ? list[list.length - 1].ts - windowSecs : 0
     var pts = []
     for (var i = 0; i < list.length; i++) {
@@ -565,7 +688,7 @@ PanelWindow {
   }
 
   function nearestSnap(ts) {
-    var snaps = root.sample.snaps
+    var snaps = root.snaps
     if (!snaps.length) return null
     var best = null, bd = 1e18
     for (var i = 0; i < snaps.length; i++) {
@@ -579,7 +702,7 @@ PanelWindow {
     var snap = root.nearestSnap(ts)
     if (!snap || !snap.procs) return []
     var map = {}
-    var list = root.sample.p_list || []
+    var list = root.apps || []
     for (var i = 0; i < list.length; i++) map[(list[i].name || "").toLowerCase()] = list[i]
     var got = snap.procs.slice()
     var isNet = root.selMetric === "net"
@@ -614,6 +737,23 @@ PanelWindow {
 
   function showRangePopup(t1, t2) {
     root.rangeSummary = root.buildRangeSummary(t1, t2)
+    root.askRange()
+  }
+  // The per-minute samples reach back about 90 minutes. For anything older the
+  // engine answers from its hourly totals per app.
+  function askRange() {
+    var rs = root.rangeSummary
+    if (rs && !rs.rows.length && rs.metric !== "procs")
+      root.ask("range " + Math.floor(rs.t1) + " " + Math.ceil(rs.t2) + " " + rs.metric)
+  }
+  function onRangeApps(d) {
+    var rs = root.rangeSummary
+    if (!rs || rs.metric !== d.metric || Math.floor(rs.t1) !== d.t1 || !d.rows.length) return
+    var next = {}
+    for (var k in rs) next[k] = rs[k]
+    next.rows = d.rows
+    next.hours = d.hours
+    root.rangeSummary = next
   }
 
   function rangeMetricLabel(m) {
@@ -637,7 +777,7 @@ PanelWindow {
     if (!isFinite(v) || v < 0) return "–"
     if (metric === "net") return Model.fmtRate(v)
     if (metric === "procs") return Math.round(v) + ""
-    if (metric === "disk") return Math.round(v) + " KB/s"
+    if (metric === "disk") return Model.fmtRate(v)
     return (v >= 100 ? Math.round(v) : v.toFixed(1)) + "%"
   }
 
@@ -671,7 +811,7 @@ PanelWindow {
       if (p.v > peak) { peak = p.v; ppeak = p.ts }
     }
     var acc = {}
-    var snaps = root.sample.snaps || []
+    var snaps = root.snaps || []
     var nsnap = 0, nsnapData = 0
     for (var s = 0; s < snaps.length; s++) {
       var sp = snaps[s]
@@ -699,7 +839,7 @@ PanelWindow {
         acc[name] = rec
       }
     }
-    var list = root.sample.p_list || []
+    var list = root.apps || []
     var map = {}
     for (var m = 0; m < list.length; m++) map[(list[m].name || "").toLowerCase()] = list[m]
     var rows = []
@@ -718,6 +858,7 @@ PanelWindow {
   }
 
   function fmtTime(ts) {
+    if (Date.now() / 1000 - ts > 72000) return Qt.formatDateTime(new Date(ts * 1000), "ddd d MMM HH:mm")
     return Qt.formatTime(new Date(ts * 1000), "HH:mm:ss")
   }
 
@@ -775,7 +916,11 @@ PanelWindow {
     if (kind === "service_change") return "Service change"
     if (kind === "service_launch") return "Service launch"
     if (kind === "app_update") return "App update"
+    if (kind === "system_boot") return "Started"
+    if (kind === "system_resume") return "Woke up"
+    if (kind === "system_update") return "System update"
     if (kind.indexOf("user_") === 0) return "Action"
+    if ((kind || "").indexOf("system_") === 0) return "System"
     return (kind || "Event").toUpperCase()
   }
 
@@ -784,8 +929,8 @@ PanelWindow {
       case "app_launch":
       case "new_app": return "An application was launched. First-seen launches are recorded so you can spot something that started running without you realising."
       case "app_exit": return "A previously-running application exited (left the process list)."
-      case "cpu_spike": return "System CPU load across all cores peaked above 95% during a 0.2s sample window."
-      case "mem_spike": return "System memory usage exceeded 92% — only a small amount of RAM was free at that moment."
+      case "cpu_spike": return "CPU load across all cores went over your alert limit."
+      case "mem_spike": return "Memory use went over your alert limit, so little was left free at that moment."
       case "mic_access": return "An application accessed the microphone."
       case "cam_access": return "An application accessed the camera."
       case "location_access": return "An application accessed location data."
@@ -797,6 +942,9 @@ PanelWindow {
       case "service_change": return "A system service was started or stopped."
       case "service_launch": return "A system service was launched."
       case "app_update": return "An installed application was updated."
+      case "system_boot": return "The computer was started."
+      case "system_resume": return "The computer woke up from sleep. The chart has a gap for the time it was asleep."
+      case "system_update": return "Packages were updated. Compare the chart before and after if something behaves differently."
       default:
         if (kind.indexOf("user_") === 0) return "A manual action (allow, disable or enable) taken from the OmaControl UI."
         return (kind || "System event") + " was logged by the system monitor."
@@ -848,7 +996,7 @@ PanelWindow {
   function renderApps() {
     var q = root.appSearch.trim().toLowerCase()
     var byName = {}
-    var src = root.sample.apps || []
+    var src = root.apps || []
     var cat = root.sample.catalog || []
     var i, a
     for (i = 0; i < src.length; i++) {
@@ -860,7 +1008,6 @@ PanelWindow {
       var nm = cat[i].name || ""
       var k = nm.toLowerCase()
       if (byName[k]) {
-        byName[k].running = true
         byName[k].disabled = cat[i].disabled
       } else {
         byName[k] = { name: nm, cpu: 0, mem: 0, io: 0, gpu: 0, pids: [], spark: [],
@@ -888,11 +1035,14 @@ PanelWindow {
     } else {
       root.hiddenSystemCount = 0
     }
-    out.sort(function(a, b) {
+    if (!root.sortNow && appHover.hovered && root.appRows.length) root.holdOrder(out, root.appRows)
+    else out.sort(function(a, b) {
       if (a.running !== b.running) return a.running ? -1 : 1
-      return (root.sortVal(b, root.appSort) || 0) - (root.sortVal(a, root.appSort) || 0)
+      return (root.sortVal(b, root.appSort) || 0) - (root.sortVal(a, root.appSort) || 0) || (a.name < b.name ? -1 : 1)
     })
     root.filteredApps = out.slice(0, 400)
+    root.appRows = root.withProcs(root.filteredApps)
+    root.fitModel(appRowModel, root.appRows.length)
   }
 
   function confirmedDisable(name) {
@@ -906,7 +1056,7 @@ PanelWindow {
   }
 
   function computeAlerts() {
-    var src = root.sample.alerts || []
+    var src = root.liveAlerts || []
     var f = root.alertFilter
     var out = []
     for (var i = 0; i < src.length; i++) {
@@ -929,6 +1079,7 @@ PanelWindow {
       case "permission": return ["mic_access", "cam_access", "location_access", "permission"]
       case "user": return ["user_kill", "user_disable", "user_enable", "user_pause", "user_resume", "user_priority"]
       case "spike": return ["cpu_spike", "mem_spike"]
+      case "system": return ["system_boot", "system_resume", "system_update"]
       default: return null
     }
   }
@@ -953,7 +1104,7 @@ PanelWindow {
 
   function updateBadges() {
     var alertsOn = root.alertPrefs.enabled !== false
-    var alerts = root.sample.alerts || []
+    var alerts = root.liveAlerts || []
     var crit = 0
     for (var i = 0; i < alerts.length; i++) {
       if (alerts[i].severity !== "critical") continue
@@ -973,12 +1124,13 @@ PanelWindow {
   }
 
   // Protected system processes (compositor, the bar, interpreters, session
-  // plumbing) come from backend/protected-names.txt via sample-json.sh. The
+  // plumbing) come from backend/protected-names.txt via the engine. The
   // backend refuses them too; checking here gives the user a clear message.
   function isProtected(name) {
     var list = (root.sample && root.sample.protected) || []
     var n = String(name || "").toLowerCase()
-    return n !== "" && list.indexOf(n) >= 0
+    // The monitor lists itself; ending it from its own window makes no sense.
+    return n === "omacontrol" || (n !== "" && list.indexOf(n) >= 0)
   }
   function notifyUser(headline, body) {
     if (!root.bar || !root.bar.run) return
@@ -1018,7 +1170,7 @@ PanelWindow {
   // panel can be opened from a keybinding or script.
   function showDetails(name) {
     if (!name) return false
-    var list = root.filteredApps || []
+    var list = (root.apps || []).concat(root.filteredApps || [])
     for (var i = 0; i < list.length; i++) {
       if ((list[i].name || "") === name) {
         root.open = true
@@ -1050,36 +1202,32 @@ PanelWindow {
     }
     return out.length ? out.join("  ") : "(no stats selected)"
   }
+  function changeBarPrefs(changes) {
+    var next = {}
+    for (var k in root.barPrefs) next[k] = root.barPrefs[k]
+    for (var c in changes) next[c] = changes[c]
+    root.barPrefs = next
+    root.saveBarPrefs()
+  }
   function toggleBarPref(id) {
     var list = (root.barPrefs.stats || []).slice()
     var i = list.indexOf(id)
     if (i >= 0) list.splice(i, 1); else list.push(id)
-    root.barPrefs = { stats: list, mode: root.barPrefs.mode || "name", barShowBell: root.barPrefs.barShowBell !== false, showBuyButton: root.barPrefs.showBuyButton !== false }
-    root.saveBarPrefs()
+    root.changeBarPrefs({ stats: list })
   }
-  function setBarPrefMode(m) {
-    if (m !== "name" && m !== "none") return
-    root.barPrefs = { stats: root.barPrefs.stats || [], mode: m, barShowBell: root.barPrefs.barShowBell !== false, showBuyButton: root.barPrefs.showBuyButton !== false }
-    root.saveBarPrefs()
-  }
-  function resetBarPrefs() {
-    root.barPrefs = { stats: ["cpu", "cputemp"], mode: "name", barShowBell: true, showBuyButton: true }
-    root.saveBarPrefs()
-  }
-  function setBarShowBell(on) {
-    root.barPrefs = { stats: root.barPrefs.stats || [], mode: root.barPrefs.mode || "name", barShowBell: !!on, showBuyButton: root.barPrefs.showBuyButton !== false }
-    root.saveBarPrefs()
-    root.runBackend("bar-prefs.sh", ["set-show-bell", on ? "on" : "off"])
-  }
-  function setShowBuyButton(on) {
-    root.barPrefs = { stats: root.barPrefs.stats || [], mode: root.barPrefs.mode || "name", barShowBell: root.barPrefs.barShowBell !== false, showBuyButton: !!on }
-    root.saveBarPrefs()
-  }
+  function setBarPrefMode(m) { if (m === "name" || m === "none") root.changeBarPrefs({ mode: m }) }
+  function resetBarPrefs() { root.changeBarPrefs({ stats: ["cpu", "cputemp"], mode: "name", barShowBell: true, showBuyButton: true, barClick: "card" }) }
+  function setBarShowBell(on) { root.changeBarPrefs({ barShowBell: !!on }) }
+  function setShowBuyButton(on) { root.changeBarPrefs({ showBuyButton: !!on }) }
+  function setBarClick(v) { root.changeBarPrefs({ barClick: v }) }
+  property bool needSetup: false
+  signal barPrefsSaved()
+  function finishSetup() { root.needSetup = false; root.changeBarPrefs({ setupDone: true }) }
   function openBuyMeACoffee() {
     Qt.openUrlExternally("https://ko-fi.com/davedes")
   }
   function saveBarPrefs() {
-    var payload = JSON.stringify({ stats: root.barPrefs.stats || [], mode: root.barPrefs.mode || "name", barShowBell: root.barPrefs.barShowBell !== false, showBuyButton: root.barPrefs.showBuyButton !== false })
+    var payload = JSON.stringify(root.barPrefs)
     barPrefsSaveProc.command = ["/usr/bin/timeout", "-k", "2", "5", "/bin/sh", root.runnerPath, "/usr/bin/python3",
                                 root.prefsPath, "write"]
     barPrefsSaveProc.pending = payload
@@ -1126,7 +1274,7 @@ PanelWindow {
   }
 
   function pidsFor(name) {
-    var arr = root.sample.p_list || []
+    var arr = root.apps || []
     var out = []
     for (var i = 0; i < arr.length; i++) {
       if (arr[i].name === name && arr[i].pid) out.push(arr[i].pid)
@@ -1225,30 +1373,74 @@ PanelWindow {
     root.dismissedAlerts = arr
   }
 
-  function sparksFor(name) {
-    var snaps = root.sample.snaps
+  // ---- Lists -----------------------------------------------------------
+  // The rows live in ListModels that only ever grow or shrink at the end, and
+  // each row looks its data up by position. Replacing the model instead would
+  // rebuild every row and throw the scroll position away on each update.
+  property var procRows: []
+  property var appRows: []
+  property var expanded: ({})
+  property int selRow: -1
+  property string actionsFor: ""
+  ListModel { id: procRowModel }
+  ListModel { id: appRowModel }
+  function fitModel(model, n) {
+    while (model.count > n) model.remove(model.count - 1)
+    while (model.count < n) model.append({ row: model.count })
+  }
+  function toggleExpanded(name) {
+    var e = {}
+    for (var k in root.expanded) e[k] = root.expanded[k]
+    if (e[name]) delete e[name]; else e[name] = true
+    root.expanded = e
+    root.renderList()
+    root.renderApps()
+  }
+  // One row per app; an opened app is followed by its processes.
+  function withProcs(list) {
     var out = []
-    for (var i = 0; i < snaps.length; i++) {
-      var procs = snaps[i].procs
-      var v = -1
-      for (var j = 0; j < procs.length; j++) {
-        if (procs[j].name === name) { v = procs[j].cpu; break }
-      }
-      out.push(v)
+    for (var i = 0; i < list.length; i++) {
+      out.push(list[i])
+      var ps = list[i].procs || []
+      if (ps.length > 1 && root.expanded[list[i].name])
+        for (var j = 0; j < ps.length; j++) out.push({ child: true, owner: list[i].name, p: ps[j], last: j === ps.length - 1 })
     }
     return out
   }
+  // While the pointer is over a list its order is held, so a row never moves
+  // away under a click; the numbers keep updating.
+  function holdOrder(list, before) {
+    var pos = {}
+    var n = 0
+    for (var i = 0; i < before.length; i++) if (!before[i].child) pos[before[i].name] = n++
+    list.sort(function(a, b) {
+      var x = pos[a.name] === undefined ? 1e6 : pos[a.name], y = pos[b.name] === undefined ? 1e6 : pos[b.name]
+      return x - y
+    })
+  }
 
   function renderList() {
+    if (root.drillProcs !== null) {
+      root.procRows = root.drillProcs
+      root.fitModel(procRowModel, root.procRows.length)
+      return
+    }
     var q = root.search.trim().toLowerCase()
     var out = []
-    for (var i = 0; i < root.sample.p_list.length; i++) {
-      var p = root.sample.p_list[i]
-      if (q !== "" && (p.name || "").toLowerCase().indexOf(q) < 0) continue
-      out.push(p)
+    for (var i = 0; i < root.apps.length; i++) {
+      var a = root.apps[i]
+      if (q !== "") {
+        var hit = (a.name || "").toLowerCase().indexOf(q) >= 0 || (a.publisher || "").toLowerCase().indexOf(q) >= 0
+        for (var j = 0; !hit && j < (a.procs || []).length; j++) hit = (a.procs[j].name || "").toLowerCase().indexOf(q) >= 0
+        if (!hit) continue
+      }
+      out.push(a)
     }
-    out.sort(function(a, b) { return root.sortVal(b, root.procSort) - root.sortVal(a, root.procSort) })
+    if (!root.sortNow && procHover.hovered && root.procRows.length) root.holdOrder(out, root.procRows)
+    else out.sort(function(a, b) { return root.sortVal(b, root.procSort) - root.sortVal(a, root.procSort) })
     root.filteredProcs = out
+    root.procRows = root.withProcs(out)
+    root.fitModel(procRowModel, root.procRows.length)
   }
 
   // Live per-process resource value used by the sort dropdowns.
@@ -1257,21 +1449,128 @@ PanelWindow {
       case "gpu":  return p.gpu || 0
       case "mem":  return p.mem || 0
       case "disk": return p.io_kbs || p.io || 0
-      case "net":  return p.net_kbs || p.net || 0
+      case "net":  return (p.nr || 0) + (p.nt || 0)
       case "cpu":
       default:     return p.cpu || 0
     }
   }
 
   function onSampleReceived() {
-    root.alertPrefs = root.sample.alert_prefs || { enabled: true, types: {}, charts: {} }
     root.alertProfile = root.sample.alert_profile || "medium"
     root.alertThresholds = root.sample.alert_thresholds || {}
-    root.renderList()
     root.renderApps()
     root.updateBadges()
     root.computeEvents()
   }
+
+  // One message from the engine, already parsed.
+  function onEngine(kind, d) {
+    if (kind === "live") {
+      root.live = d
+    } else if (kind === "window") {
+      root.hw = { cores: d.cores, sensors: d.sensors, fans: d.fans, drives: d.drives }
+      root.addPoint(d.point)
+      // The numbers change every second, the lists every two.
+      if (d.apps) {
+        root.liveAlerts = d.alerts
+        root.apps = d.apps
+        root.renderList()
+        if (root.activeTab === 1) root.renderApps()
+        root.updateBadges()
+      }
+    } else if (kind === "slow") {
+      root.hist = { history_1h: d.history_1h, history_6h: d.history_6h, history_1d: d.history_1d,
+                    history_7d: d.history_7d, history_30d: d.history_30d }
+      // Before the sample: the chart's event list depends on both.
+      root.alertPrefs = d.alert_prefs || { enabled: true, types: {}, charts: {} }
+      root.sample = d
+    } else if (kind === "snaps") {
+      var last = root.snaps.length ? root.snaps[root.snaps.length - 1].ts : 0
+      root.snaps = root.snaps.concat(d.filter(function(s) { return s.ts > last })).slice(-90)
+    } else if (kind === "report") {
+      root.report = d
+    } else if (kind === "detail") {
+      root.detailRows = d
+    } else if (kind === "range") {
+      root.onRangeApps(d)
+    }
+  }
+  // The newest reading joins the short chart right away; the engine sends the
+  // complete series again once a minute.
+  function addPoint(p) {
+    var h = root.hist.history_1h || []
+    if (!p || !h.length || p.ts <= h[h.length - 1].ts) return
+    var next = {}
+    for (var k in root.hist) next[k] = root.hist[k]
+    next.history_1h = h.slice(h.length > 400 ? 1 : 0).concat([p])
+    root.hist = next
+  }
+  readonly property var searchField: root.activeTab === 0 ? searchInput : root.activeTab === 1 ? appSearchInput
+                                   : root.activeTab === 3 ? eventSearchInput : null
+  function onKey(e) {
+    var typing = root.searchField !== null && root.searchField.activeFocus
+    if (e.key === Qt.Key_Escape) { root.stepBack(); return true }
+    if (root.needSetup) return false
+    if (e.key === Qt.Key_Down) return root.moveSel(1)
+    if (e.key === Qt.Key_Up) return root.moveSel(-1)
+    if (e.key === Qt.Key_PageDown) return root.moveSel(10)
+    if (e.key === Qt.Key_PageUp) return root.moveSel(-10)
+    if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter) return root.openSel()
+    if (typing || (e.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) return false
+    if (e.key === Qt.Key_Right || e.key === Qt.Key_Left) return root.expandSel(e.key === Qt.Key_Right)
+    if (e.text === "?") { root.setCompact(false); root.helpOpen = !root.helpOpen; return true }
+    if (e.text === "/") {
+      if (!root.searchField) root.activeTab = 1
+      root.setCompact(false)
+      root.searchField.forceActiveFocus()
+      root.searchField.selectAll()
+      return true
+    }
+    var n = "1234567".indexOf(e.text)
+    if (root.compact && e.text !== "" && n >= 0) {
+      if (n < root.compactMetrics.length) root.selMetric = root.compactMetrics[n]
+      return true
+    }
+    if (e.text !== "" && n >= 0) { root.activeTab = root.tabs[n].id; return true }
+    return false
+  }
+  // Escape closes whatever is on top, one thing at a time.
+  function stepBack() {
+    if (root.needSetup) root.finishSetup()
+    else if (root.openMenu) root.openMenu.open = false
+    else if (root.helpOpen) root.helpOpen = false
+    else if (confirmBar.visible) confirmBar.visible = false
+    else if (root.eventDetail) root.eventDetail = null
+    else if (root.detailApp) root.detailApp = null
+    else if (root.rangeSummary) root.rangeSummary = null
+    else if (graph.zoomed && root.activeTab === 0) graph.resetView()
+    else if (root.searchField && root.searchField.text !== "") root.searchField.text = ""
+    else if (root.searchField && root.searchField.activeFocus) card.forceActiveFocus()
+    else if (root.drillProcs) root.drillProcs = null
+    else root.open = false
+  }
+  readonly property var selList: root.activeTab === 0 ? root.procRows : root.activeTab === 1 ? root.appRows
+                               : root.activeTab === 3 ? root.filteredEvents : []
+  function moveSel(by) {
+    if (!root.selList.length || root.detailApp || root.eventDetail) return false
+    root.selRow = Math.max(0, Math.min(root.selList.length - 1, root.selRow < 0 ? (by > 0 ? 0 : root.selList.length - 1) : root.selRow + by))
+    return true
+  }
+  function openSel() {
+    var m = root.selList[root.selRow]
+    if (!m || root.detailApp || root.eventDetail) return false
+    if (root.activeTab === 3) root.eventDetail = m
+    else if (!m.child) root.detailApp = m
+    return true
+  }
+  function expandSel(on) {
+    var m = root.selList[root.selRow]
+    if (!m || root.activeTab === 3) return false
+    var name = m.child ? m.owner : m.name
+    if (!!root.expanded[name] !== on) root.toggleExpanded(name)
+    return true
+  }
+  function ask(line) { if (root.host) root.host.send(line) }
 
   // ---- persistence helpers (events read state + alert prefs) ----
   function runBackend(script, args) {
@@ -1366,56 +1665,19 @@ PanelWindow {
     }
     return map[kind] || null
   }
-  function refreshSoon() { refreshTimer.start() }
+  // Settings and event changes are written by short helper scripts; give them a
+  // moment, then have the engine read the result.
+  function refreshSoon() { refreshTimer.restart() }
 
   onSampleChanged: root.onSampleReceived()
-  onSearchChanged: root.renderList()
+  onSearchChanged: { root.selRow = -1; root.renderList() }
   onAppSearchChanged: root.renderApps()
   onActivityFilterChanged: root.renderApps()
   onShowDisabledOnlyChanged: root.renderApps()
-  onProcSortChanged: root.renderList()
-  onAppSortChanged: root.renderApps()
+  onProcSortChanged: { root.sortNow = true; root.renderList(); root.sortNow = false }
+  onAppSortChanged: { root.sortNow = true; root.renderApps(); root.sortNow = false; appList.positionViewAtBeginning() }
   onEventSearchChanged: root.computeEvents()
   onEventFilterChanged: root.computeEvents()
-
-  function onSample(text) {
-    try {
-      root.sample = JSON.parse(text)
-    } catch (e) {}
-    if (root.open) sampleTimer.start()
-  }
-
-  // ---- Data loop ----
-  Timer {
-    id: sampleTimer
-    interval: 4000
-    repeat: false
-    running: false
-    onTriggered: {
-      if (root.open && !root.sampleProcRunning) {
-        root.sampleProcRunning = true
-        sampleProc.running = true
-      }
-    }
-  }
-
-  Process {
-    id: sampleProc
-    clearEnvironment: true
-    environment: root.trustedEnv
-    command: ["/usr/bin/timeout", "-k", "2", "10", "/bin/sh", root.runnerPath, "/bin/sh",
-              Qt.resolvedUrl("backend/sample-json.sh").toString().replace("file://", "")]
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: root.onSample(root.capText(text))
-    }
-    onRunningChanged: {
-      if (!running) {
-        root.sampleProcRunning = false
-        if (root.open) sampleTimer.start()
-      }
-    }
-  }
 
   Process {
     id: statsProc
@@ -1486,9 +1748,15 @@ PanelWindow {
       onStreamFinished: {
         try {
           var parsed = JSON.parse(root.capText(text))
-          if (Array.isArray(parsed)) root.barPrefs = { stats: parsed, mode: root.barPrefs.mode || "name" }
-          else if (parsed && parsed.stats) root.barPrefs = { stats: parsed.stats, mode: ["name","none"].indexOf(parsed.mode) >= 0 ? parsed.mode : "name" }
-          root.barPrefs = { stats: root.barPrefs.stats || [], mode: root.barPrefs.mode || "name", barShowBell: parsed.barShowBell !== false, showBuyButton: parsed.showBuyButton !== false }
+          var old = Array.isArray(parsed)
+          var p = old ? { stats: parsed } : (parsed || {})
+          root.barPrefs = {
+            stats: p.stats || ["cpu", "cputemp"], mode: p.mode === "none" ? "none" : "name",
+            barShowBell: p.barShowBell !== false, showBuyButton: p.showBuyButton !== false,
+            barClick: p.barClick === "window" ? "window" : "card", setupDone: p.setupDone === true
+          }
+          // Nothing saved yet means a fresh install.
+          if (!old && !p.stats && !p.setupDone) root.needSetup = true
         } catch (e) {}
         root.barPrefsLoaded = true
       }
@@ -1507,6 +1775,7 @@ PanelWindow {
     onExited: function(exitCode, exitStatus) {
       if (barPrefsSaveProc.stdinEnabled === false) barPrefsSaveProc.stdinEnabled = true
       barPrefsSaveProc.pending = ""
+      root.barPrefsSaved()
     }
   }
   Process {
@@ -1554,10 +1823,8 @@ PanelWindow {
       }
     }
   }
-  Timer { id: refreshTimer; interval: 5000; repeat: false; running: false
-    onTriggered: { if (root.open) sampleProc.running = true }
-  }
-  function missingNsTimer() { refreshTimer.start() }
+  Timer { id: refreshTimer; interval: 600; onTriggered: root.ask("changed") }
+  function missingNsTimer() { refreshTimer.restart() }
 
   onShowSystemThreadsChanged: root.renderApps()
   onDetailAppChanged: {
@@ -1566,22 +1833,30 @@ PanelWindow {
     root.loadProcDetail(root.detailApp ? root.detailApp.name : "")
   }
   onOpenChanged: {
+    root.ask(root.open ? "window 1" : "window 0")
     if (root.open) {
-      if (!root.sampleProcRunning) {
-        root.sampleProcRunning = true
-        sampleProc.running = true
-      }
+      root.snaps = []
       root.activeTab = 0
       root.drillProcs = null
+      root.search = ""
+      root.loadBarPrefs()
+      card.forceActiveFocus()
+    } else {
+      root.eventDetail = null
+      root.detailApp = null
+      root.rangeSummary = null
+      root.helpOpen = false
     }
   }
   onActiveTabChanged: {
+    if (root.compact && root.activeTab !== 0) root.setCompact(false)
     if (root.activeTab === 2) root.alertsSeenTs = Math.floor(Date.now() / 1000)
     if (root.activeTab === 3) root.eventSeenTs = Math.floor(Date.now() / 1000)
-    if (root.activeTab === 4 && !root.barPrefsLoaded) {
-      root.loadBarPrefs()
-      root.loadPerProcNet()
-    }
+    if (root.activeTab === 1) root.renderApps()
+    if (root.activeTab === 4) root.loadPerProcNet()
+    if (root.activeTab === 5) root.ask("report")
+    root.selRow = -1
+    if (root.open) card.forceActiveFocus()
     root.updateBadges()
   }
 
@@ -1616,13 +1891,10 @@ PanelWindow {
     z: 1
     readonly property real freeW: root.width - root.insetLeft - root.insetRight
     readonly property real freeH: root.height - root.insetTop - root.insetBottom
-    width: Math.min(root.compact ? Style.space(900) : Style.space(1100), freeW - Style.space(40))
-    // Compact grew from 170 to 224 to make room for the bottom nav rail. At 170
-    // the header (48) + separator (1) + nav (46) left the chart ~43px once the
-    // Activity page's 16px margins were applied, which crushed the plot and its
-    // x-axis labels. 224 keeps a usable chart height with the tabs present.
+    width: Math.min(root.compact ? Style.space(860) : Style.space(1100), freeW - Style.space(40))
+    // Compact is one chart: a picker for which, a readout and the time range.
     // Same height on every tab, so switching tabs never moves the card.
-    height: Math.min(root.compact ? Style.space(224) : Style.space(880), freeH - Style.space(40))
+    height: Math.min(root.compact ? Style.space(340) : Style.space(880), freeH - Style.space(40))
     x: Math.round(root.insetLeft + (freeW - width) / 2)
     y: Math.round(root.insetTop + (freeH - height) / 2)
     radius: Style.cornerRadius
@@ -1632,8 +1904,14 @@ PanelWindow {
     Behavior on height { NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutCubic } }
     Behavior on width { NumberAnimation { duration: Style.duration(220); easing.type: Easing.OutCubic } }
 
-    // Consume clicks on the card body so they never reach the scrim.
-    MouseArea { anchors.fill: parent }
+    // Consume clicks on the card body so they never reach the scrim. They also
+    // take the keyboard back from a search field.
+    MouseArea { anchors.fill: parent; onClicked: card.forceActiveFocus() }
+
+    // Keys that a focused search field does not use arrive here as well, so
+    // the arrows walk the list while typing.
+    focus: true
+    Keys.onPressed: function(e) { e.accepted = root.onKey(e) }
 
     ColumnLayout {
       id: bodyCol
@@ -1647,6 +1925,7 @@ PanelWindow {
 
         PanelHero {
           id: headerHero
+          visible: !root.compact
           anchors.left: parent.left
           anchors.leftMargin: Style.space(18)
           anchors.right: parent.right
@@ -1680,23 +1959,74 @@ PanelWindow {
           }
           trailingControl: Component {
             OMCPill {
-              label: root.compact ? "\uf065  Expand" : "\uf066  Compact"
+              label: "\uf066" + (root.wideHeader ? "  " + root.tr("window.compact") : "")
               active: false
-              onChosen: root.compact = !root.compact
+              onChosen: root.setCompact(true)
             }
           }
         }
 
-        // Tabs live in the header (desktop-style) instead of a phone-like
-        // bottom rail; icon-only in compact mode.
+        // Compact: which chart to show, and the way back to the full window.
         Row {
-          anchors.centerIn: parent
+          visible: root.compact
+          anchors.left: parent.left
+          anchors.leftMargin: Style.space(12)
+          anchors.verticalCenter: parent.verticalCenter
           spacing: Style.space(4)
-          HeaderTab { iconOnly: root.compact; iconText: "\uf201"; label: "Activity"; active: root.activeTab === 0; onChosen: root.activeTab = 0 }
-          HeaderTab { iconOnly: root.compact; iconText: "\uf00a"; label: "Apps"; active: root.activeTab === 1; onChosen: root.activeTab = 1 }
-          HeaderTab { iconOnly: root.compact; iconText: "\uf0f3"; label: "Alerts"; badge: root.alertBadge > 0 ? root.alertBadge : -1; active: root.activeTab === 2; onChosen: root.activeTab = 2 }
-          HeaderTab { iconOnly: root.compact; iconText: "\uf017"; label: "Events"; badge: root.eventBadge > 0 ? root.eventBadge : -1; active: root.activeTab === 3; onChosen: root.activeTab = 3 }
-          HeaderTab { iconOnly: root.compact; iconText: "\uf013"; label: "Settings"; active: root.activeTab === 4; onChosen: root.activeTab = 4 }
+          Repeater {
+            model: root.compact ? root.compactMetrics : []
+            delegate: Rectangle {
+              id: cChip
+              required property var modelData
+              readonly property bool on: root.selMetric === modelData
+              width: cRow.implicitWidth + Style.space(20)
+              height: Style.space(30)
+              radius: height / 2
+              color: cChip.on ? root.softColor(root.accent, 0.16) : cMa.containsMouse ? root.softColor(root.fg, 0.07) : "transparent"
+              border.width: cChip.on ? 1 : 0
+              border.color: root.softColor(root.accent, 0.5)
+              Row {
+                id: cRow
+                anchors.centerIn: parent
+                spacing: Style.space(6)
+                Text { text: root.tr("metric." + cChip.modelData); color: cChip.on ? root.fg : root.dim1; font.family: root.contentFontFamily; font.pixelSize: Style.font.caption; font.bold: cChip.on }
+                Text { text: root.liveText(cChip.modelData); color: cChip.on ? root.accent : root.dim2; font.family: root.contentFontFamily; font.pixelSize: Style.font.caption; font.features: ({ "tnum": 1 }) }
+              }
+              MouseArea { id: cMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.selMetric = cChip.modelData }
+            }
+          }
+        }
+        OMCPill {
+          visible: root.compact
+          anchors.right: parent.right
+          anchors.rightMargin: Style.space(12)
+          anchors.verticalCenter: parent.verticalCenter
+          label: "\uf065  " + root.tr("window.expand")
+          active: false
+          onChosen: root.setCompact(false)
+        }
+
+        // Tabs live in the header (desktop-style) instead of a phone-like
+        // bottom rail; icon-only when the window is narrow.
+        Row {
+          visible: !root.compact
+          anchors.right: parent.right
+          anchors.rightMargin: root.wideHeader ? Style.space(88) + compactFm.advanceWidth(root.tr("window.compact")) : Style.space(66)
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: Style.space(2)
+          Repeater {
+            model: root.tabs
+            delegate: HeaderTab {
+              required property var modelData
+              iconOnly: root.titleW + root.tabsW + Style.space(66) > card.width
+              iconText: modelData.icon
+              label: root.tr("tab." + modelData.key)
+              badge: modelData.id === 2 && root.alertBadge > 0 ? root.alertBadge
+                   : modelData.id === 3 && root.eventBadge > 0 ? root.eventBadge : -1
+              active: root.activeTab === modelData.id
+              onChosen: root.activeTab = modelData.id
+            }
+          }
         }
       }
 
@@ -1718,7 +2048,7 @@ PanelWindow {
           anchors.fill: parent
           // Tighter margins in compact: the card is only 224px tall and the
           // 16px inset costs the chart a third of its remaining height.
-          anchors.margins: Style.space(root.compact ? 8 : 16)
+          anchors.margins: Style.space(root.compact ? 12 : 16)
 
           Row {
             id: metricRow
@@ -1730,26 +2060,32 @@ PanelWindow {
             spacing: Style.space(10)
             readonly property real tileW: (width - spacing * 5) / 6
             function pick(m) {
+              // A second click on the chosen tile opens its page.
+              if (root.selMetric === m) {
+                if (m === "procs") root.activeTab = 1
+                else root.openHardware({ cpu: "cpu", mem: "mem", gpu: "gpu", disk: "storage", net: "network" }[m])
+                return
+              }
               root.selMetric = m
-              if (root.rangeSummary) root.rangeSummary = root.buildRangeSummary(root.rangeSummary.t1, root.rangeSummary.t2)
+              if (root.rangeSummary) root.showRangePopup(root.rangeSummary.t1, root.rangeSummary.t2)
             }
 
-            MetricTile { width: metricRow.tileW; label: "CPU"; value: String(root.liveValue("cpu")); unit: "%"; spark: root.tileSpark("cpu"); active: root.selMetric === "cpu"; onChosen: metricRow.pick("cpu") }
-            MetricTile { width: metricRow.tileW; label: "Memory"; value: String(root.liveValue("mem")); unit: "%"; spark: root.tileSpark("mem"); active: root.selMetric === "mem"; onChosen: metricRow.pick("mem") }
-            MetricTile { width: metricRow.tileW; label: "GPU"; value: String(root.liveValue("gpu")); unit: "%"; spark: root.tileSpark("gpu"); active: root.selMetric === "gpu"; onChosen: metricRow.pick("gpu") }
-            MetricTile { width: metricRow.tileW; label: "Processes"; value: String(Math.round(root.liveValue("procs"))); unit: ""; spark: root.tileSpark("procs"); active: root.selMetric === "procs"; onChosen: metricRow.pick("procs") }
+            MetricTile { width: metricRow.tileW; label: root.tr("metric.cpu"); num: root.liveValue("cpu"); decimals: 1; unit: "%"; spark: root.tileSpark("cpu"); active: root.selMetric === "cpu"; onChosen: metricRow.pick("cpu") }
+            MetricTile { width: metricRow.tileW; label: root.tr("metric.mem"); num: root.liveValue("mem"); decimals: 0; unit: "%"; spark: root.tileSpark("mem"); active: root.selMetric === "mem"; onChosen: metricRow.pick("mem") }
+            MetricTile { width: metricRow.tileW; label: root.tr("metric.gpu"); num: root.liveValue("gpu"); decimals: 0; unit: "%"; spark: root.tileSpark("gpu"); active: root.selMetric === "gpu"; onChosen: metricRow.pick("gpu") }
+            MetricTile { width: metricRow.tileW; label: root.tr("metric.procs"); num: root.liveValue("procs"); decimals: 0; unit: ""; spark: root.tileSpark("procs"); active: root.selMetric === "procs"; onChosen: metricRow.pick("procs") }
             MetricTile {
-              width: metricRow.tileW; label: "Disk"
-              readonly property var r: root.fmtRate((root.sample.disk_r || 0) + (root.sample.disk_w || 0))
+              width: metricRow.tileW; label: root.tr("metric.disk")
+              readonly property var r: root.fmtRate((root.live.disk_r || 0) + (root.live.disk_w || 0))
               value: r.v; unit: r.u
-              sub: "\u2193 " + root.fmtNet(root.sample.disk_r) + "  \u2191 " + root.fmtNet(root.sample.disk_w)
+              sub: "\u2193 " + root.fmtNet(root.live.disk_r) + "  \u2191 " + root.fmtNet(root.live.disk_w)
               spark: root.tileSpark("disk"); active: root.selMetric === "disk"; onChosen: metricRow.pick("disk")
             }
             MetricTile {
-              width: metricRow.tileW; label: "Network"
-              readonly property var r: root.fmtRate((root.sample.net_rx_kbs || 0) + (root.sample.net_tx_kbs || 0))
+              width: metricRow.tileW; label: root.tr("metric.net")
+              readonly property var r: root.fmtRate((root.live.net_rx_kbs || 0) + (root.live.net_tx_kbs || 0))
               value: r.v; unit: r.u
-              sub: "\u2193 " + root.fmtNet(root.sample.net_rx_kbs) + "  \u2191 " + root.fmtNet(root.sample.net_tx_kbs)
+              sub: "\u2193 " + root.fmtNet(root.live.net_rx_kbs) + "  \u2191 " + root.fmtNet(root.live.net_tx_kbs)
               spark: root.tileSpark("net"); active: root.selMetric === "net"; onChosen: metricRow.pick("net")
             }
           }
@@ -1757,9 +2093,8 @@ PanelWindow {
           Row {
             id: rangeRow
             z: 90
-            visible: !root.compact
             anchors.top: parent.top
-            anchors.topMargin: Style.space(20)
+            anchors.topMargin: root.compact ? 0 : Style.space(20)
             anchors.right: parent.right
             spacing: Style.space(6)
 
@@ -1767,6 +2102,8 @@ PanelWindow {
             RangePill { seconds: 3600; active: root.chartWindow === 3600; onChosen: root.chartWindow = 3600 }
             RangePill { seconds: 21600; active: root.chartWindow === 21600; onChosen: root.chartWindow = 21600 }
             RangePill { seconds: 86400; active: root.chartWindow === 86400; onChosen: root.chartWindow = 86400 }
+            RangePill { seconds: 604800; active: root.chartWindow === 604800; onChosen: root.chartWindow = 604800 }
+            RangePill { seconds: 2592000; active: root.chartWindow === 2592000; onChosen: root.chartWindow = 2592000 }
           }
 
           // Short hint with the full gesture list behind a "?" tooltip.
@@ -1779,13 +2116,55 @@ PanelWindow {
             anchors.right: parent.right
             height: Style.space(18)
             z: 95
+            // The state of the computer in one sentence.
+            Row {
+              id: healthLine
+              readonly property var first: (root.live.insights || [])[0] || null
+              visible: healthLine.first !== null
+              anchors.left: parent.left
+              anchors.leftMargin: Style.space(4)
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(8)
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: healthLine.first ? root.levelIcon(healthLine.first.level) : ""
+                color: healthLine.first ? root.levelColor(healthLine.first.level) : root.ok
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.subtitle
+              }
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: healthLine.first ? root.insightTitle(healthLine.first) : ""
+                color: root.fg
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.body
+                font.bold: true
+              }
+              Text {
+                readonly property int more: (root.live.insights || []).length - 1
+                anchors.verticalCenter: parent.verticalCenter
+                text: (more > 0 ? root.tr("health.more", [more]) : root.tr("health.open")) + "  \uf054"
+                color: healthMa.containsMouse ? root.accent : root.dim1
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.caption
+              }
+            }
+            MouseArea {
+              id: healthMa
+              anchors.fill: healthLine
+              visible: healthLine.visible
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.activeTab = 5
+            }
             Row {
               anchors.right: parent.right
               anchors.verticalCenter: parent.verticalCenter
               spacing: Style.space(6)
               Text {
                 anchors.verticalCenter: parent.verticalCenter
-                text: "Drag across the chart to see what used it"
+                text: root.tr("chart.hint")
                 color: root.dim2
                 font.family: root.contentFontFamily
                 font.pixelSize: Style.font.caption
@@ -1838,10 +2217,32 @@ PanelWindow {
             }
           }
 
+          // Compact: the current reading, large.
+          Row {
+            visible: root.compact
+            anchors.left: parent.left
+            anchors.leftMargin: Style.space(4)
+            anchors.verticalCenter: rangeRow.verticalCenter
+            spacing: Style.space(10)
+            Text { id: cBig; text: root.liveText(root.selMetric); color: root.fg; font.family: root.contentFontFamily; font.pixelSize: Style.font.title; font.bold: true; font.features: ({ "tnum": 1 }) }
+            Text {
+              anchors.baseline: cBig.baseline
+              readonly property real t: root.selMetric === "cpu" ? root.live.cpu_temp || 0 : root.selMetric === "gpu" ? root.live.gpu_temp || 0 : 0
+              text: t > 0 ? Math.round(t) + "°C"
+                  : root.selMetric === "mem" ? Model.fmtMem(root.live.mem_used_mb)
+                  : root.selMetric === "disk" ? "\u2193 " + root.fmtNet(root.live.disk_r) + "  \u2191 " + root.fmtNet(root.live.disk_w)
+                  : root.selMetric === "net" ? "\u2193 " + root.fmtNet(root.live.net_rx_kbs) + "  \u2191 " + root.fmtNet(root.live.net_tx_kbs) : ""
+              color: root.dim1
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.caption
+              font.features: ({ "tnum": 1 })
+            }
+          }
+
           HistoryGraph {
             id: graph
-            anchors.top: root.compact ? parent.top : homeHint.bottom
-            anchors.topMargin: root.compact ? 0 : Style.space(8)
+            anchors.top: root.compact ? rangeRow.bottom : homeHint.bottom
+            anchors.topMargin: Style.space(8)
             // Flexible: the chart takes whatever height the fixed-size strips and
             // the fixed-height process list below it leave over. Anchored to
             // tempStrip.top, which is itself anchored downward, so the chain is
@@ -1867,13 +2268,14 @@ PanelWindow {
                 var dd = Math.abs(evs[i].ts - ts)
                 if (dd < bd) { bd = dd; best = evs[i] }
               }
-              if (best) { root.eventDetail = best; return }
+              if (best) { root.setCompact(false); root.eventDetail = best; return }
               root.drillTs = ts
               root.drillProcs = root.topAt(ts, 20)
               if (!root.drillProcs.length) root.drillProcs = null
-              if (root.compact) root.compact = false
+              root.setCompact(false)
             }
             onRangeSelected: function(t1, t2) {
+              root.setCompact(false)
               root.showRangePopup(t1, t2)
             }
           }
@@ -1951,6 +2353,7 @@ PanelWindow {
                   font.pixelSize: Style.font.body
                   clip: true
                   selectByMouse: true
+                  text: root.search
                   onTextChanged: root.search = text
                 }
               }
@@ -2010,36 +2413,49 @@ PanelWindow {
               height: root.procListH
               clip: true
               spacing: root.procRowSpacing
-              model: root.drillProcs !== null ? root.drillProcs : root.filteredProcs
-              delegate: ProcRow {
+              model: procRowModel
+              currentIndex: root.activeTab === 0 ? root.selRow : -1
+              highlight: SelectedRow {}
+              highlightMoveDuration: 0
+              highlightResizeDuration: 0
+              HoverHandler { id: procHover }
+              delegate: Item {
+                id: procDel
+                required property int index
+                readonly property var m: root.procRows[index] || ({})
+                readonly property bool child: procDel.m.child === true
+                readonly property var a: procDel.child ? ({}) : procDel.m
                 width: procList.width
-                name: modelData.name
-                publisher: modelData.publisher || ""
-                desc: modelData.desc || ""
-                pid: Number(modelData.pid) || 0
-                cpu: modelData.cpu
-                mem: modelData.mem
-                io: modelData.io_kbs
-                gpu: modelData.gpu
-                net: (modelData.nr !== undefined || modelData.nt !== undefined)
-                    ? ((Number(modelData.nr) || 0) + (Number(modelData.nt) || 0)) : -1
-                verified: modelData.verified
-                perms: modelData.perms
-                instances: Number(modelData.instances) || 1
-                disabled: modelData.disabled
-                sparks: root.sparksFor(modelData.name)
-                pkg: modelData.pkg || ""
-                exe: modelData.exe || ""
-                onDetails: root.detailApp = ({ name: modelData.name,
-                  publisher: modelData.publisher, verified: modelData.verified,
-                  source: modelData.source, desc: modelData.desc || "",
-                  exe: modelData.exe || "", pkg: modelData.pkg || "",
-                  perms: modelData.perms || [], disabled: modelData.disabled,
-                  pids: root.pidsFor(modelData.name),
-                  cpu: modelData.cpu, mem: modelData.mem, instances: modelData.instances })
-                onKill: root.appAction("kill", modelData.name)
-                onDisable: root.disableApp(modelData.name)
-                onEnable: root.enableApp(modelData.name)
+                height: procDel.child ? Style.space(26) : root.procRowH
+                ProcRow {
+                  visible: !procDel.child
+                  width: parent.width
+                  name: procDel.a.name || ""
+                  publisher: procDel.a.publisher || ""
+                  desc: procDel.a.desc || ""
+                  pid: Number(procDel.a.pid) || 0
+                  cpu: procDel.a.cpu || 0
+                  mem: procDel.a.mem || 0
+                  io: procDel.a.io_kbs || 0
+                  gpu: procDel.a.gpu || 0
+                  ioKnown: procDel.a.io_ok !== false
+                  memText: root.cellMem(procDel.a)
+                  net: (procDel.a.nr !== undefined || procDel.a.nt !== undefined)
+                      ? ((Number(procDel.a.nr) || 0) + (Number(procDel.a.nt) || 0)) : -1
+                  verified: !!procDel.a.verified
+                  perms: procDel.a.perms || []
+                  instances: Number(procDel.a.instances) || 1
+                  disabled: !!procDel.a.disabled
+                  sparks: procDel.a.spark || []
+                  pkg: procDel.a.pkg || ""
+                  exe: procDel.a.exe || ""
+                  onDetails: root.detailApp = procDel.a
+                }
+                Loader {
+                  active: procDel.child
+                  width: parent.width
+                  sourceComponent: ChildRow { m: procDel.m }
+                }
               }
             }
           }
@@ -2058,11 +2474,6 @@ PanelWindow {
               anchors.fill: parent
               hoverEnabled: false
               onClicked: root.rangeSummary = null
-            }
-
-            Shortcut {
-              sequence: "Escape"
-              onActivated: root.rangeSummary = null
             }
 
             RectangularShadow {
@@ -2120,7 +2531,8 @@ PanelWindow {
                     anchors.left: parent.left
                     text: rpCard.rs
                         ? "\uf017  " + root.fmtTime(rpCard.rs.t1) + " – " + root.fmtTime(rpCard.rs.t2)
-                          + "  ·  " + rpCard.rs.nsnap + " minute sample" + (rpCard.rs.nsnap === 1 ? "" : "s")
+                          + "  ·  " + (rpCard.rs.hours ? "hourly totals"
+                            : rpCard.rs.nsnap + " minute sample" + (rpCard.rs.nsnap === 1 ? "" : "s"))
                         : ""
                     color: root.dim1
                     font.family: root.contentFontFamily
@@ -2267,7 +2679,7 @@ PanelWindow {
                         anchors.topMargin: Style.space(4)
                         text: rpCard.rs
                             ? (rpCard.rs.metric === "net"
-                                ? Model.fmtRateShort(modelData.srx) + "↓  " + Model.fmtRateShort(modelData.stx) + "↑"
+                                ? (rpCard.rs.hours ? Model.fmtRate(modelData.v) : Model.fmtRateShort(modelData.srx) + "↓  " + Model.fmtRateShort(modelData.stx) + "↑")
                                 : root.fmtRangeVal(rpCard.rs.metric, modelData.v))
                             : ""
                         color: index === 0 ? root.fg : root.dim1
@@ -2319,7 +2731,7 @@ PanelWindow {
                   visible: !!(rpCard.rs && rpCard.rs.rows.length === 0)
                   text: rpCard.rs
                       ? (rpCard.rs.nsnap === 0
-                          ? "No per-minute process samples cover this range (samples keep about 90 minutes)."
+                          ? "Nothing was recorded per app in this range."
                           : rpCard.rs.nsnapData === 0 && (rpCard.rs.metric === "net" || rpCard.rs.metric === "disk")
                               ? "No per-app " + (rpCard.rs.metric === "net" ? "network" : "disk I/O")
                                 + " data in these minutes yet."
@@ -2376,6 +2788,7 @@ PanelWindow {
                 font.pixelSize: Style.font.caption
               }
               TextInput {
+                id: appSearchInput
                 anchors.left: parent.left
                 anchors.leftMargin: Style.space(28)
                 anchors.right: parent.right
@@ -2459,14 +2872,34 @@ PanelWindow {
             anchors.bottom: parent.bottom
             clip: true
             spacing: Style.space(4)
-            model: root.filteredApps
-            delegate: AppRow {
+            model: appRowModel
+            currentIndex: root.activeTab === 1 ? root.selRow : -1
+            highlight: SelectedRow {}
+            highlightMoveDuration: 0
+            highlightResizeDuration: 0
+            HoverHandler { id: appHover }
+            delegate: Item {
+              id: appDel
+              required property int index
+              readonly property var m: root.appRows[index] || ({})
+              readonly property bool child: appDel.m.child === true
               width: appList.width
-              app: modelData
-              onDetails: root.detailApp = modelData
-              onKill: root.appAction("kill", modelData.name)
-              onDisable: root.disableApp(modelData.name)
-              onEnable: root.enableApp(modelData.name)
+              height: appDel.child ? Style.space(26) : appDelRow.implicitHeight
+              AppRow {
+                id: appDelRow
+                visible: !appDel.child
+                width: parent.width
+                app: appDel.child ? ({}) : appDel.m
+                onDetails: root.detailApp = appDel.m
+                onKill: function(name) { root.appAction("kill", name) }
+                onDisable: function(name) { root.disableApp(name) }
+                onEnable: function(name) { root.enableApp(name) }
+              }
+              Loader {
+                active: appDel.child
+                width: parent.width
+                sourceComponent: ChildRow { m: appDel.m }
+              }
             }
           }
         }
@@ -2671,6 +3104,7 @@ PanelWindow {
             OMCPill { label: "Spikes"; active: root.eventFilter === "spike"; onChosen: root.eventFilter = "spike" }
             OMCPill { label: "Permissions"; active: root.eventFilter === "permission"; onChosen: root.eventFilter = "permission" }
             OMCPill { label: "Security"; active: root.eventFilter === "security"; onChosen: root.eventFilter = "security" }
+            OMCPill { label: "System"; active: root.eventFilter === "system"; onChosen: root.eventFilter = "system" }
             OMCPill { label: "User"; active: root.eventFilter === "user"; onChosen: root.eventFilter = "user" }
           }
 
@@ -2714,6 +3148,7 @@ PanelWindow {
               font.pixelSize: Style.font.caption
             }
             TextInput {
+              id: eventSearchInput
               anchors.left: parent.left
               anchors.leftMargin: Style.space(28)
               anchors.right: parent.right
@@ -2751,6 +3186,10 @@ PanelWindow {
             clip: true
             spacing: Style.space(4)
             model: root.filteredEvents
+            currentIndex: root.activeTab === 3 ? root.selRow : -1
+            highlight: SelectedRow {}
+            highlightMoveDuration: 0
+            highlightResizeDuration: 0
             delegate: EventRow {
               width: eventList.width
               event: modelData
@@ -2796,6 +3235,59 @@ PanelWindow {
               id: settingsCol
               width: settingsFlick.width
               spacing: Style.space(10)
+
+            PanelSectionHeader {
+              text: root.tr("settings.engine").toUpperCase()
+              foreground: root.fg
+              fontFamily: root.contentFontFamily
+            }
+            Row {
+              spacing: Style.space(20)
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                readonly property var me: root.live.self || ({})
+                text: root.tr("settings.cost", [Commons.I18n.formatNumber(me.cpu_core_pct || 0, 1), Math.round(me.rss_mb || 0)])
+                color: root.fg
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.caption
+              }
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.tr("settings.setup")
+                color: setupMa.containsMouse ? root.accent : root.dim1
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.caption
+                font.underline: true
+                MouseArea { id: setupMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.needSetup = true }
+              }
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.tr("settings.keys")
+                color: keysMa.containsMouse ? root.accent : root.dim1
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.caption
+                font.underline: true
+                MouseArea { id: keysMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.helpOpen = true }
+              }
+            }
+            Row {
+              spacing: Style.space(10)
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: root.tr("settings.click")
+                color: root.fg
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.caption
+              }
+              OMCSegmented {
+                anchors.verticalCenter: parent.verticalCenter
+                segWidth: Style.space(110)
+                options: [{ key: "card", label: root.tr("settings.click.card") }, { key: "window", label: root.tr("settings.click.window") }]
+                value: root.barPrefs.barClick || "card"
+                onChosen: function(v) { root.setBarClick(v) }
+              }
+            }
+            PanelSeparator { width: parent.width; foreground: root.fg }
 
             PanelSectionHeader {
               text: "BAR ICON STATS"
@@ -3207,6 +3699,19 @@ PanelWindow {
             }
           }
         }
+
+        Loader {
+          anchors.fill: parent
+          anchors.margins: Style.space(16)
+          active: root.open && root.activeTab === 5
+          sourceComponent: InsightsPage { app: root }
+        }
+        Loader {
+          anchors.fill: parent
+          anchors.margins: Style.space(16)
+          active: root.open && root.activeTab === 6
+          sourceComponent: HardwarePage { app: root }
+        }
       }
 
       PanelSeparator {
@@ -3243,6 +3748,19 @@ PanelWindow {
     onKill: function(name) { root.appAction("kill", name); root.detailApp = null }
     onDisable: function(name) { root.confirmedDisable(name) }
     onEnable: function(name) { root.enableApp(name) }
+  }
+
+  Loader {
+    z: 70
+    anchors.fill: card
+    active: root.open && root.helpOpen
+    sourceComponent: KeysHelp { app: root }
+  }
+  Loader {
+    z: 71
+    anchors.fill: card
+    active: root.open && root.needSetup
+    sourceComponent: SetupCard { app: root; catalog: Model.barStatsCatalog() }
   }
 
   ConfirmBar {
@@ -3357,16 +3875,112 @@ PanelWindow {
 
   // Chart range chip: same look as the Settings stat chips (outlined pill,
   // soft accent wash + accent outline when selected).
+  // "×12": how many processes an app has. Opens the list of them.
+  component CountChip: Rectangle {
+    id: cc
+    property int count: 1
+    property string name: ""
+    property bool openable: true
+    readonly property bool opened: cc.openable && root.expanded[cc.name] === true
+    visible: cc.count > 1
+    width: visible ? ccText.implicitWidth + Style.space(12) : 0
+    height: Style.space(16)
+    radius: height / 2
+    color: ccMa.containsMouse || cc.opened ? root.softColor(root.accent, 0.18) : root.softColor(root.fg, 0.07)
+    Text {
+      id: ccText
+      anchors.centerIn: parent
+      text: (cc.count > 99 ? "99+" : "\u00d7" + cc.count) + (cc.openable ? (cc.opened ? " \uf0d7" : " \uf0da") : "")
+      color: ccMa.containsMouse || cc.opened ? root.accent : root.dim1
+      font.family: root.contentFontFamily
+      font.pixelSize: Style.font.caption
+    }
+    MouseArea {
+      id: ccMa
+      anchors.fill: parent
+      anchors.margins: -Style.space(4)
+      enabled: cc.openable
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: root.toggleExpanded(cc.name)
+    }
+  }
+
+  // The row the arrow keys are on.
+  component SelectedRow: Rectangle {
+    radius: Style.cornerRadius
+    color: root.softColor(root.accent, 0.10)
+    border.width: 1
+    border.color: root.softColor(root.accent, 0.55)
+  }
+
+  // One process under an opened app.
+  component ChildRow: Item {
+    id: cr
+    property var m: ({})
+    readonly property var p: cr.m.p || ({})
+    height: Style.space(26)
+    Rectangle {
+      x: root.rowLead - Style.space(6)
+      width: 1
+      height: cr.m.last ? parent.height / 2 : parent.height + Style.space(4)
+      color: root.softColor(root.fg, 0.16)
+    }
+    Rectangle {
+      x: root.rowLead - Style.space(6)
+      y: parent.height / 2
+      width: Style.space(10)
+      height: 1
+      color: root.softColor(root.fg, 0.16)
+    }
+    Text {
+      anchors.left: parent.left
+      anchors.leftMargin: root.rowLead + Style.space(12)
+      anchors.right: parent.right
+      anchors.rightMargin: root.trustInset + Style.space(8)
+      anchors.verticalCenter: parent.verticalCenter
+      textFormat: Text.PlainText
+      text: cr.p.name || ""
+      color: root.dim1
+      font.family: root.contentFontFamily
+      font.pixelSize: Style.font.caption
+      elide: Text.ElideRight
+    }
+    Repeater {
+      model: ["pid", "net", "disk", "gpu", "mem", "cpu"]
+      delegate: Text {
+        readonly property real v: modelData === "net" ? (cr.p.nr || 0) + (cr.p.nt || 0)
+                                : modelData === "disk" ? (cr.p.io_kbs || 0) : (cr.p[modelData] || 0)
+        anchors.right: parent.right
+        anchors.rightMargin: root.colRight(modelData)
+        anchors.verticalCenter: parent.verticalCenter
+        width: root.colWidth(modelData)
+        horizontalAlignment: Text.AlignHCenter
+        text: modelData === "pid" ? String(cr.p.pid || "")
+            : modelData === "net" ? root.cellRate(v, cr.p.nr !== undefined)
+            : modelData === "disk" ? root.cellRate(v, cr.p.io_ok !== false)
+            : modelData === "mem" ? root.cellMem(cr.p)
+            : (v >= 0.05 && v < 10 ? v.toFixed(1) : Math.round(v)) + "%"
+        color: modelData === "pid" ? root.dim2 : root.cellColor(v >= 0.05 ? 1 : 0)
+        font.family: root.contentFontFamily
+        font.pixelSize: Style.font.caption
+        font.features: { "tnum": 1 }
+      }
+    }
+  }
+
   component RangePill: Item {
     id: rp
     property int seconds: 3600
     property bool active: false
     signal chosen()
-    readonly property string label: rp.seconds >= 86400 ? "1d"
+    readonly property string label: rp.seconds >= 2592000 ? "30d"
+         : rp.seconds >= 604800 ? "7d"
+         : rp.seconds >= 86400 ? "1d"
          : rp.seconds >= 21600 ? "6h"
          : rp.seconds >= 3600 ? "1h"
          : "15m"
-    width: Math.max(Style.space(44), rpText.implicitWidth + Style.space(24))
+    width: Math.max(Style.space(38), rpText.implicitWidth + Style.space(18))
     height: Style.space(30)
     Rectangle {
       anchors.fill: parent
@@ -3446,21 +4060,40 @@ PanelWindow {
       }
     }
 
-    BorderSurface {
+    onVisibleChanged: if (!visible) sm.open = false
+    onOpenChanged: {
+      if (sm.open) {
+        var at = sm.mapToItem(card, sm.width, sm.height)
+        smMenu.x = at.x - smMenu.width
+        smMenu.y = at.y + Style.space(4)
+        root.openMenu = sm
+      } else if (root.openMenu === sm) {
+        root.openMenu = null
+      }
+    }
+
+    // The open menu lives in a layer over the whole card. Hanging out of the
+    // toolbar row instead, it was drawn over the list but the clicks on it
+    // went to the rows below.
+    Item {
+      parent: card
+      anchors.fill: parent
+      z: 90
       visible: sm.open
-      anchors.top: smBtn.bottom
-      anchors.topMargin: Style.space(4)
-      anchors.right: parent.right
-      z: 80
+      MouseArea {
+        anchors.fill: parent
+        hoverEnabled: true
+        onClicked: sm.open = false
+        onWheel: function(w) { w.accepted = true }
+      }
+    BorderSurface {
+      id: smMenu
       width: Style.space(182)
       height: smContent.implicitHeight + Style.space(8)
       color: root.surface
       radius: Style.cornerRadius
       borderSpec: root.cardBorderSpec
-      MouseArea {
-        anchors.fill: parent
-        onClicked: sm.open = false
-      }
+      MouseArea { anchors.fill: parent }
 
       Column {
         id: smContent
@@ -3503,6 +4136,7 @@ PanelWindow {
           }
         }
       }
+    }
     }
   }
 
@@ -3683,6 +4317,12 @@ PanelWindow {
     property string sub: ""
     property var spark: []
     property bool active: false
+    // A number glides to its next value instead of jumping.
+    property real num: NaN
+    property int decimals: 0
+    property real shown: 0
+    onNumChanged: if (!isNaN(num)) shown = num
+    Behavior on shown { NumberAnimation { duration: Style.duration(280); easing.type: Easing.OutCubic } }
     signal chosen()
     height: Style.space(70)
     BorderSurface {
@@ -3720,7 +4360,7 @@ PanelWindow {
       Row {
         spacing: Style.space(3)
         Text {
-          text: mt.value
+          text: isNaN(mt.num) ? mt.value : Commons.I18n.formatNumber(mt.shown, mt.decimals)
           color: root.fg
           font.family: root.contentFontFamily
           font.pixelSize: Math.round(Style.font.title * 1.45)
@@ -3744,6 +4384,17 @@ PanelWindow {
         font.pixelSize: Style.font.caption
         font.features: { "tnum": 1 }
       }
+    }
+    Text {
+      visible: mt.active || mtMa.containsMouse
+      anchors.right: parent.right
+      anchors.rightMargin: Style.space(10)
+      anchors.bottom: parent.bottom
+      anchors.bottomMargin: Style.space(8)
+      text: mt.active ? "\uf054" : ""
+      color: mtMa.containsMouse ? root.accent : root.dim2
+      font.family: root.contentFontFamily
+      font.pixelSize: Style.font.caption
     }
     MouseArea {
       id: mtMa
@@ -3894,7 +4545,9 @@ PanelWindow {
   component AppRow: Item {
     id: ar
     property var app: ({})
-    property bool actionsOpen: false
+    // Kept by app name, not by row: rows are reused as the order changes, and
+    // an open action strip must never end up on a different app.
+    readonly property bool actionsOpen: ar.app.name !== undefined && root.actionsFor === ar.app.name
     property bool hovered: false
     signal kill(string name)
     signal enable(string name)
@@ -4004,6 +4657,7 @@ PanelWindow {
         // straight column down the list no matter what each row shows.
         Item {
           id: arTagSlot
+          z: 2
           anchors.right: parent.right
           anchors.rightMargin: root.trustInset
           anchors.verticalCenter: parent.verticalCenter
@@ -4015,7 +4669,7 @@ PanelWindow {
             anchors.verticalCenter: parent.verticalCenter
             spacing: Style.space(4)
         Rectangle {
-          visible: ar.app.disabled
+          visible: ar.app.disabled === true
           // Collapsed while hidden: a Row still reserves space for invisible
           // children, which used to leave a phantom void beside the chip.
           width: ar.app.disabled ? arDisTxt.implicitWidth + Style.space(12) : 0
@@ -4032,7 +4686,7 @@ PanelWindow {
           }
         }
         Rectangle {
-          visible: ar.app.verified
+          visible: !!ar.app.verified
           // Same fixed size as the Unsigned badge below — see trustChipW.
           width: ar.app.verified ? root.trustChipW : 0
           height: root.trustChipH
@@ -4088,6 +4742,7 @@ PanelWindow {
             }
           }
         }
+        CountChip { count: ar.app.instances || 1; name: ar.app.name || "" }
         }
       }
 
@@ -4102,7 +4757,7 @@ PanelWindow {
           var p = ar.app.pids || []
           if (p.length === 0) return ""
           if (p.length === 1) return String(p[0])
-          return String(p[0]) + " +" + (p.length - 1)
+          return String(p[0])
         })()
         elide: Text.ElideRight
         color: root.dim1
@@ -4125,7 +4780,7 @@ PanelWindow {
         anchors.verticalCenter: parent.verticalCenter
         width: root.colWidth("net")
         horizontalAlignment: Text.AlignHCenter
-        text: ((ar.app.nr || 0) + (ar.app.nt || 0)) >= 1 ? root.fmtNet((ar.app.nr || 0) + (ar.app.nt || 0)) : "\u2013"
+        text: root.cellRate((ar.app.nr || 0) + (ar.app.nt || 0), ar.app.nr !== undefined)
         color: root.cellColor(((ar.app.nr || 0) + (ar.app.nt || 0)) >= 1 ? 1 : 0)
         font.features: { "tnum": 1 }
         font.family: root.contentFontFamily
@@ -4138,7 +4793,7 @@ PanelWindow {
         anchors.verticalCenter: parent.verticalCenter
         width: root.colWidth("disk")
         horizontalAlignment: Text.AlignHCenter
-        text: Math.round(ar.app.io || 0) > 0 ? root.fmtNet(ar.app.io || 0) : "\u2013"
+        text: root.cellRate(ar.app.io, !!ar.app.running && ar.app.io_ok !== false)
         color: root.cellColor(Math.round(ar.app.io || 0))
         font.features: { "tnum": 1 }
         font.family: root.contentFontFamily
@@ -4151,7 +4806,7 @@ PanelWindow {
         anchors.verticalCenter: parent.verticalCenter
         width: root.colWidth("gpu")
         horizontalAlignment: Text.AlignHCenter
-        text: Math.round(ar.app.gpu || 0) > 0 ? Math.round(ar.app.gpu || 0) + "%" : "\u2013"
+        text: ar.app.running ? Math.round(ar.app.gpu || 0) + "%" : "\u2013"
         color: root.cellColor(Math.round(ar.app.gpu || 0))
         font.features: { "tnum": 1 }
         font.family: root.contentFontFamily
@@ -4164,8 +4819,8 @@ PanelWindow {
         anchors.verticalCenter: parent.verticalCenter
         width: root.colWidth("mem")
         horizontalAlignment: Text.AlignHCenter
-        text: Math.round(ar.app.mem || 0) > 0 ? Math.round(ar.app.mem || 0) + "%" : "\u2013"
-        color: root.cellColor(Math.round(ar.app.mem || 0))
+        text: ar.app.running ? root.cellMem(ar.app) : "\u2013"
+        color: ar.app.running ? root.dim1 : root.cellColor(0)
         font.features: { "tnum": 1 }
         font.family: root.contentFontFamily
         font.pixelSize: Style.font.caption
@@ -4211,7 +4866,7 @@ PanelWindow {
           cursorShape: Qt.PointingHandCursor
           onEntered: ar.hovered = true
           onExited: ar.hovered = false
-          onClicked: ar.actionsOpen = !ar.actionsOpen
+          onClicked: root.actionsFor = ar.actionsOpen ? "" : ar.appName
         }
       }
       MouseArea {
@@ -4220,7 +4875,7 @@ PanelWindow {
         cursorShape: Qt.PointingHandCursor
         onEntered: ar.hovered = true
         onExited: ar.hovered = false
-        onClicked: ar.actionsOpen = !ar.actionsOpen
+        onClicked: root.actionsFor = ar.actionsOpen ? "" : ar.appName
       }
     }
 
@@ -4232,13 +4887,13 @@ PanelWindow {
       anchors.leftMargin: Style.space(10)
       height: Style.space(22)
       spacing: Style.space(6)
-      ActionChip { visible: ar.app.pids && ar.app.pids.length > 0; label: "Terminate"; danger: true; onChosen: ar.kill(ar.appName) }
+      ActionChip { visible: (ar.app.pids || []).length > 0; label: "Terminate"; danger: true; onChosen: ar.kill(ar.appName) }
       ActionChip { label: ar.app.disabled ? "Enable" : "Disable";
         onChosen: ar.app.disabled ? ar.enable(ar.appName) : ar.disable(ar.appName) }
-      ActionChip { visible: ar.app.pids && ar.app.pids.length > 0; label: "Suspend"; onChosen: root.appAction("stop", ar.appName) }
-      ActionChip { visible: ar.app.pids && ar.app.pids.length > 0; label: "Resume"; onChosen: root.appAction("cont", ar.appName) }
-      ActionChip { visible: ar.app.pids && ar.app.pids.length > 0; label: "Slow down"; onChosen: root.appAction("slow", ar.appName) }
-      ActionChip { visible: ar.app.pids && ar.app.pids.length > 0; label: "Speed up"; onChosen: root.appAction("fast", ar.appName) }
+      ActionChip { visible: (ar.app.pids || []).length > 0; label: "Suspend"; onChosen: root.appAction("stop", ar.appName) }
+      ActionChip { visible: (ar.app.pids || []).length > 0; label: "Resume"; onChosen: root.appAction("cont", ar.appName) }
+      ActionChip { visible: (ar.app.pids || []).length > 0; label: "Slow down"; onChosen: root.appAction("slow", ar.appName) }
+      ActionChip { visible: (ar.app.pids || []).length > 0; label: "Speed up"; onChosen: root.appAction("fast", ar.appName) }
       ActionChip { label: "Details"; onChosen: ar.details(ar.app) }
     }
   }
@@ -4360,6 +5015,7 @@ PanelWindow {
       if (k === "location_access") return "Loc"
       if (k === "publisher_block" || k === "unsigned_launch" || k === "unknown_app") return "Security"
       if (k.indexOf("user_") === 0) return "Action"
+      if (k.indexOf("system_") === 0) return "System"
       return (k || "Event").toUpperCase()
     }
     readonly property color typed: root.eventTypeColor(event.kind || "")
@@ -4610,14 +5266,17 @@ PanelWindow {
       MouseArea { anchors.fill: parent }
 
       // Close affordance with a hover state, matching the pill/chip treatment
-      // used everywhere else instead of a bare glyph.
+      // used everywhere else instead of a bare glyph. It sits above the
+      // scrolling body: the body overlaps this corner, and underneath it most
+      // clicks on the button were taken by the Flickable and lost.
       Rectangle {
+        z: 2
         anchors.top: parent.top
-        anchors.topMargin: Style.space(10)
+        anchors.topMargin: Style.space(8)
         anchors.right: parent.right
-        anchors.rightMargin: Style.space(12)
-        width: Style.space(22)
-        height: Style.space(22)
+        anchors.rightMargin: Style.space(8)
+        width: Style.space(30)
+        height: Style.space(30)
         radius: width / 2
         color: edpCloseHover.containsMouse
                ? Qt.rgba(root.dim2.r, root.dim2.g, root.dim2.b, 0.18) : "transparent"
@@ -5050,7 +5709,7 @@ PanelWindow {
     // a 2-instance python3 reads as one series rather than two ragged ones —
     // the same aggregation the PEAK CPU tile already uses. Built from
     // sample.snaps, which the collector writes once a minute (proc_history is
-    // keyed on PROC_TS = PROC_MIN*60) and sample-json.sh ships as the newest 90
+    // keyed on PROC_TS = PROC_MIN*60) and the engine ships as the newest 90
     // rows, so the window is ~90 minutes at 1-minute resolution.
     //
     // Snapshots where the app was absent are NOT back-filled with 0: the app
@@ -5060,13 +5719,13 @@ PanelWindow {
     function trendSeries() {
       var name = dp.app ? dp.app.name : ""
       if (!name) return []
-      var snaps = root.sample.snaps || []
+      var snaps = root.snaps || []
       var out = []
       for (var i = 0; i < snaps.length; i++) {
         var procs = snaps[i].procs || []
         var sum = 0, found = false
         for (var j = 0; j < procs.length; j++) {
-          if (procs[j].name === name) { sum += procs[j].cpu || 0; found = true }
+          if ((procs[j].app || procs[j].name) === name) { sum += procs[j].cpu || 0; found = true }
         }
         if (found) out.push({ ts: snaps[i].ts, v: sum })
       }
@@ -5398,7 +6057,7 @@ PanelWindow {
           anchors.bottomMargin: Style.space(10)
           // Re-read the series on a timer rather than binding it: trendSeries()
           // is a function over sample.snaps, and function calls are not tracked
-          // as dependencies, so a binding would freeze. sampleProc refreshes
+          // as dependencies, so a binding would freeze. the engine refreshes
           // every 4s and snaps are minute-aligned, so 1s is ample and cheap
           // (the canvas only repaints when the point count actually changes).
           property int lastCount: -1
@@ -6046,6 +6705,8 @@ PanelWindow {
     property real io: 0
     property real gpu: 0
     property real net: -1
+    property bool ioKnown: true
+    property string memText: ""
     property bool verified: false
     property var perms: []
     property int instances: 1
@@ -6230,20 +6891,7 @@ PanelWindow {
           }
         }
       }
-      Rectangle {
-        visible: pr.instances > 1
-        width: pr.instances > 1 ? Style.space(20) : 0
-        height: Style.space(14)
-        radius: Style.space(7)
-        color: Qt.rgba(root.dim2.r, root.dim2.g, root.dim2.b, 0.10)
-        Text {
-          anchors.centerIn: parent
-          text: "×" + pr.instances
-          color: root.dim1
-          font.family: root.contentFontFamily
-          font.pixelSize: Style.font.caption
-        }
-      }
+      CountChip { count: pr.instances; name: pr.name; openable: root.drillProcs === null }
       }
     }
     Sparkline {
@@ -6273,7 +6921,7 @@ PanelWindow {
       horizontalAlignment: Text.AlignHCenter
       // Per-process transfer when known; a dash otherwise (the system-wide
       // total repeated on every row said nothing about the process).
-      text: pr.net >= 1 ? root.fmtNet(pr.net) : "\u2013"
+      text: root.cellRate(pr.net, pr.net >= 0)
       color: root.cellColor(pr.net >= 1 ? 1 : 0)
       font.features: { "tnum": 1 }
       font.family: root.contentFontFamily
@@ -6285,7 +6933,7 @@ PanelWindow {
       anchors.verticalCenter: parent.verticalCenter
       width: root.colWidth("disk")
       horizontalAlignment: Text.AlignHCenter
-      text: Math.round(pr.io) > 0 ? root.fmtNet(pr.io) : "\u2013"
+      text: root.cellRate(pr.io, pr.ioKnown)
       color: root.cellColor(Math.round(pr.io))
       font.features: { "tnum": 1 }
       font.family: root.contentFontFamily
@@ -6297,7 +6945,7 @@ PanelWindow {
       anchors.verticalCenter: parent.verticalCenter
       width: root.colWidth("gpu")
       horizontalAlignment: Text.AlignHCenter
-      text: Math.round(pr.gpu) > 0 ? Math.round(pr.gpu) + "%" : "\u2013"
+      text: Math.round(pr.gpu) + "%"
       color: root.cellColor(Math.round(pr.gpu))
       font.features: { "tnum": 1 }
       font.family: root.contentFontFamily
@@ -6309,8 +6957,8 @@ PanelWindow {
       anchors.verticalCenter: parent.verticalCenter
       width: root.colWidth("mem")
       horizontalAlignment: Text.AlignHCenter
-      text: Math.round(pr.mem) > 0 ? Math.round(pr.mem) + "%" : "\u2013"
-      color: root.cellColor(Math.round(pr.mem))
+      text: pr.memText
+      color: root.dim1
       font.features: { "tnum": 1 }
       font.family: root.contentFontFamily
       font.pixelSize: Style.font.caption
@@ -6443,36 +7091,17 @@ PanelWindow {
 
     // ---- Live tail -------------------------------------------------------
     // The time domain ends at the wall clock rather than at the newest sample,
-    // so the plot translates continuously instead of jumping once per sample.
-    //
-    // Date.now() is NOT a QML dependency: a binding on it alone would freeze the
-    // instant the data stopped changing. heartbeat is read here purely to register
-    // that dependency — its animation rewrites the property every frame, so the
-    // binding re-evaluates at frame rate, while the VALUE comes straight from the
-    // wall clock. Same workaround as BarWidget's clockSec, but per-frame.
-    //
-    // Do NOT derive the fraction from the animation instead, i.e. do not write
-    // Math.floor(Date.now()/1000) + heartbeat. It looks equivalent but is wrong:
-    // an infinite NumberAnimation restarts at `from` each cycle, and Qt's frame
-    // timer drifts against real second boundaries, so the phase would snap back
-    // by up to a second every cycle and the domain would sawtooth instead of
-    // gliding. Reading the clock for the value makes drift impossible.
-    property real heartbeat: 0
-    NumberAnimation on heartbeat {
-      from: 0
-      to: 1
-      duration: 1000
-      loops: Animation.Infinite
-      // Stop while zoomed (the view is pinned to a chosen range) and whenever the
-      // graph isn't actually on screen. NB: hg.visible is NOT usable here — Item.visible
-      // reports only the locally-set value, and this graph has none, so it stays true
-      // even when the Activity page's `visible: root.activeTab === 0` is false. Test the
-      // real condition instead, or the loop repaints two hidden canvases at 60Hz forever.
+    // so the plot glides instead of jumping once per sample. It is repainted
+    // about four times per pixel of movement, which looks continuous; at the
+    // screen's full frame rate it would redraw the same picture 60 times a
+    // second for nothing.
+    property real liveNow: Date.now() / 1000
+    Timer {
+      interval: Math.max(50, Math.min(5000, hg.windowSecs * 250 / hg.plotW))
+      repeat: true
+      triggeredOnStart: true
       running: !hg.zoomed && root.open && root.activeTab === 0
-    }
-    readonly property real liveNow: {
-      var tick = heartbeat   // read for dependency tracking only
-      return Date.now() / 1000
+      onTriggered: hg.liveNow = Date.now() / 1000
     }
 
     // Plot padding is shared by drawing and hit-testing. timeAtX() inverts the
@@ -6489,7 +7118,7 @@ PanelWindow {
     // suspended machine or a stalled collector would slide every point off the
     // left edge and the chart would render empty until an hour of fresh data
     // accumulated.
-    readonly property real maxLiveGap: 120
+    readonly property real maxLiveGap: Math.max(120, hg.windowSecs / 100)
 
     onWindowSecsChanged: resetView()
     onPtsChanged: requestPaint()
@@ -6503,11 +7132,6 @@ PanelWindow {
     onDomEndChanged: requestPaint()
 
     function resetView() { viewStart = -1; viewEnd = -1; requestPaint() }
-
-    function hitResetPill(x, y) {
-      return hg.zoomed && x >= hg.pillX && x <= hg.pillX + hg.pillW &&
-             y >= hg.pillY && y <= hg.pillY + hg.pillH
-    }
 
     function dataStart() { return hg.pts.length ? hg.pts[0].ts : 0 }
     function dataEnd() { return hg.pts.length ? hg.pts[hg.pts.length - 1].ts : 0 }
@@ -6649,13 +7273,18 @@ PanelWindow {
       for (var xi = 0; xi <= xTicks; xi++) {
         var t = sT + spanT * xi / xTicks
         var tx = leftPad + plotW * xi / xTicks
-        var label = hg.windowSecs >= 86400
+        var label = hg.windowSecs > 86400 && spanT > 172800
+            ? Qt.formatDateTime(new Date(t * 1000), "ddd d MMM")
+            : hg.windowSecs >= 86400
             ? Qt.formatDateTime(new Date(t * 1000), "dd/MM HH:mm")
             : Qt.formatTime(new Date(t * 1000), "HH:mm")
+        // The outer labels line up with the plot's edges, so they stay whole.
+        ctx.textAlign = xi === 0 ? "left" : xi === xTicks ? "right" : "center"
         ctx.fillText(label, tx, h - 4)
       }
 
       if (hg.pts.length < 2) return
+      var gapT = root.gapFor(hg.pts)
 
       // Subtle gradient fill under the curve (own closed path, so the stroke
       // below stays a crisp single line instead of a filled outline).
@@ -6666,6 +7295,10 @@ PanelWindow {
         var fp = hg.pts[fi]
         var fX = leftPad + (fp.ts - sT) / spanT * plotW
         var fY = topPad + plotH - Math.max(0, Math.min(yMax, fp.v)) / yMax * plotH
+        if (fStarted && fp.ts - hg.pts[fi - 1].ts > gapT) {
+          ctx.lineTo(lastFillX, topPad + plotH)
+          ctx.lineTo(fX, topPad + plotH)
+        }
         lastFillX = fX
         if (!fStarted) { ctx.moveTo(fX, fY); fStarted = true }
         else ctx.lineTo(fX, fY)
@@ -6696,7 +7329,7 @@ PanelWindow {
         var lp = hg.pts[li]
         var lX = leftPad + (lp.ts - sT) / spanT * plotW
         var lY = topPad + plotH - Math.max(0, Math.min(yMax, lp.v)) / yMax * plotH
-        if (!started) { ctx.moveTo(lX, lY); started = true }
+        if (!started || lp.ts - hg.pts[li - 1].ts > gapT) { ctx.moveTo(lX, lY); started = true }
         else ctx.lineTo(lX, lY)
       }
       ctx.strokeStyle = hg.lineColor
@@ -6828,13 +7461,6 @@ PanelWindow {
       // Drag-to-select band. Soft vertical gradient with brighter edges rather than
       // a flat fill inside a hard square outline, so the selection reads as a
       // deliberate region instead of a debugging rectangle.
-      // Reset pill bounds when not zoomed
-      if (!hg.zoomed) {
-        hg.pillX = -1
-        hg.pillY = -1
-        hg.pillW = 0
-        hg.pillH = 0
-      }
       if (dragStart >= 0 && !hg.zoomed) {
         var bX = Math.min(dragStart, dragCur)
         var bW = Math.abs(dragCur - dragStart)
@@ -6856,41 +7482,6 @@ PanelWindow {
         }
       }
 
-      // Zoom state pill. Rounded ends and a hairline border instead of a hard
-      // fillRect/strokeRect corner pair, matching the refined marker above.
-      if (hg.zoomed) {
-        var pillText = root.fmtTime(hg.viewStart) + " – " + root.fmtTime(hg.viewEnd) + "   ↺ reset"
-        ctx.font = "9px " + root.contentFontFamily
-        var tw = ctx.measureText(pillText).width
-        // Sits below the marker lane so it never collides with a marker dot or the
-        // top gridline value.
-        var pX = leftPad, pY = topPad + 20, pH = 17, pW = tw + 16
-        // Store pill bounds for hit-testing
-        hg.pillX = pX
-        hg.pillY = pY
-        hg.pillW = pW
-        hg.pillH = pH
-        ctx.beginPath()
-        if (ctx.roundRect) {
-          ctx.roundRect(pX, pY, pW, pH, pH / 2)
-        } else {
-          ctx.moveTo(pX + pH / 2, pY)
-          ctx.arcTo(pX + pW, pY, pX + pW, pY + pH, pH / 2)
-          ctx.arcTo(pX + pW, pY + pH, pX, pY + pH, pH / 2)
-          ctx.arcTo(pX, pY + pH, pX, pY, pH / 2)
-          ctx.arcTo(pX, pY, pX + pW, pY, pH / 2)
-          ctx.closePath()
-        }
-        ctx.fillStyle = Qt.rgba(root.surface.r, root.surface.g, root.surface.b, 0.94)
-        ctx.fill()
-        ctx.strokeStyle = Qt.rgba(hg.lineColor.r, hg.lineColor.g, hg.lineColor.b, 0.45)
-        ctx.lineWidth = 1
-        ctx.stroke()
-        ctx.fillStyle = hg.lineColor
-        ctx.textAlign = "left"
-        // Centre the label in the pill rather than using fixed offsets.
-        ctx.fillText(pillText, pX + 8, pY + pH / 2 + 3)
-      }
     }
 
     property real dragStart: -1
@@ -6898,11 +7489,6 @@ PanelWindow {
     property bool dragMoved: false
     property real hoverPointerX: -1
     onHoverPointerXChanged: requestPaint()
-    // Reset pill bounds (updated during paint when zoomed)
-    property real pillX: -1
-    property real pillY: -1
-    property real pillW: 0
-    property real pillH: 0
     signal rangeSelected(real t1, real t2)
 
     MouseArea {
@@ -6956,9 +7542,7 @@ PanelWindow {
           hg.dragMoved = false
           hg.requestPaint()
         } else {
-          if (hg.zoomed && hg.hitResetPill(mouse.x, mouse.y)) {
-            hg.resetView()
-          } else if (hg.dataEnd() > 0) {
+          if (hg.dataEnd() > 0) {
             hg.drilled(hg.timeAtX(mouse.x))
           }
         }
@@ -6966,6 +7550,57 @@ PanelWindow {
       onDoubleClicked: hg.resetView()
       onWheel: function(wheel) {
         hg.wheelZoom(wheel.x, wheel.angleDelta.y > 0)
+      }
+    }
+
+    // Zoomed in: the range on show and a solid button back to the full chart.
+    // It sits below the marker lane, above everything painted in the plot.
+    Row {
+      z: 40
+      visible: hg.zoomed
+      x: hg.leftPad + Style.space(4)
+      y: Style.space(24)
+      spacing: Style.space(6)
+      Rectangle {
+        id: zoomReset
+        width: zoomResetText.implicitWidth + Style.space(28)
+        height: Style.space(30)
+        radius: height / 2
+        color: zoomResetMa.containsMouse ? Qt.lighter(root.accent, 1.12) : root.accent
+        Text {
+          id: zoomResetText
+          anchors.centerIn: parent
+          text: "\uf0e2  " + root.tr("chart.reset")
+          color: root.onAccent
+          font.family: root.contentFontFamily
+          font.pixelSize: Style.font.body
+          font.bold: true
+        }
+        MouseArea {
+          id: zoomResetMa
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onEntered: tip.hide()
+          onClicked: hg.resetView()
+        }
+      }
+      Rectangle {
+        width: zoomSpan.implicitWidth + Style.space(22)
+        height: zoomReset.height
+        radius: height / 2
+        color: root.surface
+        border.width: 1
+        border.color: root.softColor(root.accent, 0.55)
+        Text {
+          id: zoomSpan
+          anchors.centerIn: parent
+          text: hg.zoomed ? root.fmtTime(hg.viewStart) + " – " + root.fmtTime(hg.viewEnd) : ""
+          color: root.fg
+          font.family: root.contentFontFamily
+          font.pixelSize: Style.font.caption
+          font.features: { "tnum": 1 }
+        }
       }
     }
 
@@ -7314,18 +7949,23 @@ PanelWindow {
         ctx.fillStyle = Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.025)
         ctx.fillRect(0, 0, width, height)
 
+        var gapT = root.gapFor(ts.pts)
         function drawLine(key, color, alphaFill) {
-          var xs = [], ys = []
+          var xs = [], ys = [], at = []
           for (var i = 0; i < ts.pts.length; i++) {
             var p = ts.pts[i]
             if (!(p[key] > 0)) continue
+            at.push(p.ts)
             xs.push(leftPad + (p.ts - ts.domainStart) / spanT * plotW)
             ys.push(topPad + plotH - Math.max(0, p[key] - minT) / (maxT - minT) * plotH)
           }
           if (xs.length < 2) return
           ctx.beginPath()
           ctx.moveTo(xs[0], ys[0])
-          for (var j = 1; j < xs.length; j++) ctx.lineTo(xs[j], ys[j])
+          for (var j = 1; j < xs.length; j++) {
+            if (at[j] - at[j - 1] > gapT) { ctx.lineTo(xs[j - 1], topPad + plotH); ctx.lineTo(xs[j], topPad + plotH) }
+            ctx.lineTo(xs[j], ys[j])
+          }
           ctx.lineTo(xs[xs.length - 1], topPad + plotH)
           ctx.lineTo(xs[0], topPad + plotH)
           ctx.closePath()
@@ -7333,7 +7973,7 @@ PanelWindow {
           ctx.fill()
           ctx.beginPath()
           ctx.moveTo(xs[0], ys[0])
-          for (var k = 1; k < xs.length; k++) ctx.lineTo(xs[k], ys[k])
+          for (var k = 1; k < xs.length; k++) at[k] - at[k - 1] > gapT ? ctx.moveTo(xs[k], ys[k]) : ctx.lineTo(xs[k], ys[k])
           ctx.strokeStyle = color
           ctx.lineWidth = 1.5
           ctx.lineJoin = "round"

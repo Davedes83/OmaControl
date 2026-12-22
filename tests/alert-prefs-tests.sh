@@ -78,10 +78,4 @@ check_eq "atomic writes: last write won, file parses" "0" "$?"
 left=$(find "$T" -name '*.tmp' | wc -l)
 check_eq "atomic writes: no temp files left" "0" "$left"
 
-# --- omc-thresholds.py agrees with the get path ----------------------------
-OMC_BACKEND="$ROOT/backend" python3 "$ROOT/backend/omc-thresholds.py" "$P" >"$T/th.txt"
-check_eq "omc-thresholds.py: profile line" "mild" "$(sed -n '1p' "$T/th.txt")"
-python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert "hold" in d and d["proc_cpu_pct"] == 92.0, d' "$(sed -n '2p' "$T/th.txt")"
-check_eq "omc-thresholds.py: resolved JSON line" "0" "$?"
-
 finish

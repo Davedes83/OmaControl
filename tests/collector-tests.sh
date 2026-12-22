@@ -9,7 +9,6 @@
 #   * the collector exits 0 and emits parseable JSON with the core keys
 #   * a second run is equally clean (idempotent repair / steady state)
 #   * transient temp files are cleaned up (trap + TMPFILES)
-#   * the standalone reader (sample-json.sh) still produces valid JSON
 #
 # Run via tests/run-tests.sh, or directly: ./tests/collector-tests.sh [sh|dash|bash --posix]
 
@@ -115,39 +114,16 @@ unset OMCONTROL_ALERT_PREFS
 left=$(find "$T" -mindepth 1 -maxdepth 1 -name '*[0-9]' | wc -l)
 check_eq "collect: no transient temp files left behind" "0" "$left"
 
-run_interp "$ROOT/backend/sample-json.sh" >"$T/sample.json" 2>"$T/sample.err"
-rcs=$?
-check_eq "sample-json: exits 0" "0" "$rcs"
-if [ "$rcs" -eq 0 ]; then
-  python3 - "$T/sample.json" <<'PY'
-import json, sys
-data = json.load(open(sys.argv[1]))
-for key in ("cpu", "mem", "procs", "apps", "events", "alert_prefs",
-            "alert_profile", "alert_thresholds"):
-    if key not in data:
-        sys.exit("sample-json: JSON missing key %r" % key)
-if "hold" not in (data.get("alert_thresholds") or {}):
-    sys.exit("sample-json: alert_thresholds incomplete")
-PY
-  check_eq "sample-json: JSON parses with core keys" "0" "$?"
-else
-  echo "  # sample-json stderr:"
-  sed 's/^/  /' "$T/sample.err" 2>/dev/null
-fi
-
 if [ -f "$T/history.db" ]; then
   ok "collect: wrote to the isolated data directory only"
 else
   fail "collect: wrote to the isolated data directory only"
 fi
 
-# The collector's df must skip efivarfs: statfs on it is a firmware call that
-# runs with interrupts off and caused USB audio dropouts (PR #5). PATH is
-# pinned by bootstrap.sh, so check the invocation rather than stubbing df.
-if grep -Eq '^[[:space:]]*df[[:space:]].*-x[[:space:]]+efivarfs' "$ROOT/backend/collect.sh"; then
-  ok "collect: df skips efivarfs"
-else
-  fail "collect: df skips efivarfs"
-fi
+# Only /dev-backed filesystems may be asked for their size: statfs on efivarfs
+# is a slow firmware call that caused USB audio dropouts (PR #5), and a dead
+# network mount would hang.
+python3 "$DIR/engine_checks.py" "$ROOT/backend" mounts
+check_eq "collect: efivarfs, network and loop mounts are never queried" "0" "$?"
 
 finish

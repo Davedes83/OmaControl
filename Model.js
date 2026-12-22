@@ -137,7 +137,7 @@ function barStatLabel(id) {
 
 // ---- alert detection
 // Thresholds are read from the data itself (data.alert_thresholds — emitted
-// by collect.sh / sample-json.sh from alert_prefs.json via backend/omc_prefs.py).
+// by the engine from alert_prefs.json via backend/omc_prefs.py).
 // The defaults below mirror that "medium" profile as a safety fallback so the
 // bar keeps working even if a payload predates the thresholds field.
 
@@ -175,7 +175,7 @@ function parseCollect(text) {
   }
 }
 
-// ---- parse privacy.sh output
+// ---- parse device-use output
 
 function parsePrivacy(text) {
   try {
@@ -205,6 +205,8 @@ function eventRole(kind) {
   if (kind === "publisher_block" || kind === "unsigned_launch" || kind === "unknown_app"
       || kind === "suspicious_app") return "warn"
   if (kind.indexOf("user_") === 0) return "action"
+  if (kind === "system_update") return "action"
+  if (kind.indexOf("system_") === 0) return "info"
   return "neutral"
 }
 
@@ -229,6 +231,9 @@ function eventIcon(kind) {
   if (kind === "publisher_block" || kind === "unsigned_launch" || kind === "unknown_app"
       || kind === "suspicious_app") return "\uf132"
   if (kind.indexOf("user_") === 0) return "\uf013"
+  if (kind === "system_update") return "\uf019"
+  if (kind === "system_boot") return "\uf011"
+  if (kind === "system_resume") return "\uf186"
   return "\uf0c3"
 }
 

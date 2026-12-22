@@ -8,16 +8,23 @@ import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
+import "ui"
 
 BarWidget {
   id: root
   moduleName: "davedes.omcontrol"
 
+  Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
+  function tr(key, args) { return root.fillIn(strings.t(key), args || []) }
+  function fillIn(text, args) {
+    return String(text).replace(/%([1-9])/g, function(m, n) { return args[n - 1] !== undefined ? String(args[n - 1]) : m })
+  }
+  function insightTitle(i) { return root.fillIn(strings.t("insight." + i.key, i.title || ""), i.args || []) }
+  function insightDetail(i) { return i.detail ? root.fillIn(strings.t("insight." + i.key + ".detail", i.detail), i.args || []) : "" }
+
   property var lastData: null
   property bool privacyAlert: false
-  property string lastError: ""
   property var privacyDevices: []
-  property var privacyEvents: []
   property var barStats: ["cpu", "cputemp"]
   property string barStatMode: "name"
   property bool barShowBell: true
@@ -26,6 +33,8 @@ BarWidget {
   // Right-click menu state. Bound to the PopupCard so the menu has a single
   // source of truth (the stock shell widgets do the same).
   property bool menuOpen: false
+  property bool cardOpen: false
+  property string barClick: "card"
 
   // Matches the "ok" semantic green used by AppWindow's trust chips / event
   // roles: #3FB950 blended 22% toward the live accent so the bar bell and the
@@ -63,22 +72,11 @@ BarWidget {
   readonly property int gpuTemp: ready ? lastData.gpu_temp : 0
   readonly property bool alert: ready ? Model.hasAlert(lastData) || privacyAlert : false
 
-  // ---- stale-data indicator: lastData.ts is stamped by collect.sh; when the
-  // data stops arriving (>15s with no fresh sample) the label switches to a
-  // warning glyph and the poll fan throttles down until fresh data returns.
-  // Date.now() is NOT a QML dependency, so a binding on it would freeze once
-  // lastData stops changing and stale could never fire. clockSec is a real
-  // reactive dependency, advanced every second by the clock timer below.
+  // Shown when readings stop arriving. Date.now() is not something a binding
+  // can follow, so a slow clock drives it.
   property int clockSec: Math.floor(Date.now() / 1000)
   readonly property int sampleAge: ready ? Math.max(0, root.clockSec - Number(root.lastData.ts || 0)) : -1
   readonly property bool stale: ready && sampleAge > 15
-  property int pollMs: 2000
-  function recomputePoll() {
-    var target = root.stale ? 6000
-              : (root.lastData && root.lastData.cpu_pct !== undefined && root.lastData.cpu_pct < 15) ? 5000
-              : 2000
-    if (target !== root.pollMs) root.pollMs = target
-  }
 
   // Toasts for new apps / privacy access are the single choke point in
   // backend/sql-ins.py (gated by alert_prefs.json modes). The bar only flags.
@@ -100,15 +98,13 @@ BarWidget {
     return prefix + icon + parts.join("  ")
   }
 
-  function refresh() {
-    collectProc.running = true
-  }
+  function refresh() { root.send("refresh") }
 
-  function open() {
-    if (appLoader.item) appLoader.item.open = true
-  }
-
+  function open() { if (appLoader.item) appLoader.item.open = true }
+  // Also what PopupCard calls when the user clicks elsewhere.
   function close() {
+    root.cardOpen = false
+    root.menuOpen = false
     if (appLoader.item) appLoader.item.open = false
   }
 
@@ -116,7 +112,17 @@ BarWidget {
     if (appLoader.item) appLoader.item.open = !appLoader.item.open
   }
 
+  function openPage(page) {
+    root.cardOpen = false
+    if (appLoader.item) {
+      appLoader.item.open = true
+      appLoader.item.openHardware(page)
+    }
+  }
+
   function appTab(tab) {
+    root.cardOpen = false
+    root.menuOpen = false
     if (appLoader.item) {
       appLoader.item.open = true
       appLoader.item.activeTab = tab
@@ -136,36 +142,29 @@ BarWidget {
   readonly property real openPanelIndicatorWidth: button.labelWidth
   readonly property real openPanelIndicatorHeight: Math.max(Style.space(10), Math.round(Style.bar.iconSlot * 0.55))
 
-  // Manual runs (IPC / menu) always report; the 15s background timer only
-  // speaks up when it actually blocked an app.
+  // The engine applies the rules by itself; asking for it also reports back
+  // when nothing had to be stopped.
   property bool enforceManual: false
   function enforceRules() {
     root.enforceManual = true
-    if (!enforceProc.running) enforceProc.running = true
+    root.send("enforce")
   }
-
-  function onEnforce(text) {
+  function onEnforced(list) {
     var manual = root.enforceManual
     root.enforceManual = false
     var killed = 0
     var names = []
-    try {
-      var d = JSON.parse(text)
-      var list = d.killed || []
-      for (var i = 0; i < list.length; i++) {
-        if (list[i].pid === undefined) continue   // service mask/unmask entries
-        killed++
-        if (list[i].name && names.indexOf(list[i].name) < 0) names.push(list[i].name)
-      }
-    } catch (e) {}
-    if (manual) {
-      root.refresh()
-      root.notify("OmaControl", "Enforced rules — " + killed + " process(es) matched", "normal")
-    } else if (killed > 0) {
-      root.refresh()
-      root.notify("OmaControl", "Blocked disabled app: " + names.join(", "), "normal")
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].pid === undefined) continue   // service mask/unmask entries
+      killed++
+      if (list[i].name && names.indexOf(list[i].name) < 0) names.push(list[i].name)
     }
+    if (manual) root.notify("OmaControl", "Enforced rules — " + killed + " process(es) matched", "normal")
+    else if (killed > 0 && root.leader) root.notify("OmaControl", "Blocked disabled app: " + names.join(", "), "normal")
   }
+  // With one bar per screen only the first one speaks up.
+  readonly property bool leader: !root.QsWindow.window || !root.QsWindow.window.screen
+                                 || root.QsWindow.window.screen === Quickshell.screens[0]
 
   // ---- Desktop notifications
 
@@ -190,16 +189,71 @@ BarWidget {
     // when the window loads, and the window needs it (bar edge and size for
     // placement, bar.run for notifications).
     onLoaded: {
-      if (item) item.bar = Qt.binding(function() { return root.bar })
+      if (item) {
+        item.bar = Qt.binding(function() { return root.bar })
+        item.host = root
+      }
     }
   }
 
-  Component.onCompleted: {
-    barStatsLoadProc.running = true
-    refresh()
-    privacyProc.running = true
-    unreadProc.running = true
+  Component.onCompleted: barStatsLoadProc.running = true
+
+  // ---- The engine ------------------------------------------------------
+  // One background process (backend/engine.py) does all the measuring and
+  // pushes readings over a private socket. Only one runs at a time: when the
+  // omcontrol service or another screen's bar already has one, ours exits at
+  // once and we simply connect to that.
+  readonly property string runDir: Quickshell.env("XDG_RUNTIME_DIR") || root.dataDir
+  function send(line) {
+    if (!sock.connected) return
+    sock.write(line + "\n")
+    sock.flush()
   }
+  Process {
+    id: engineProc
+    clearEnvironment: true
+    environment: root.trustedEnv
+    command: ["/usr/bin/python3", "-E", "-s", Qt.resolvedUrl("backend/engine.py").toString().replace("file://", "")]
+    running: true
+  }
+  Socket {
+    id: sock
+    path: root.runDir + "/omcontrol/engine.sock"
+    onConnectedChanged: {
+      if (!connected) return
+      if (root.cardOpen) root.send("card 1")
+      if (root.opened) root.send("window 1")
+    }
+    parser: SplitParser { onRead: function(line) { root.onMessage(line) } }
+  }
+  Timer {
+    interval: 1000
+    running: !sock.connected
+    repeat: true
+    property int tries: 0
+    onRunningChanged: tries = 0
+    onTriggered: {
+      tries++
+      if (tries > 1 && !engineProc.running) engineProc.running = true
+      sock.connected = true
+    }
+  }
+  function onMessage(line) {
+    var m
+    try { m = JSON.parse(line) } catch (e) { return }
+    if (m.t === "live") {
+      root.lastData = m.d
+      root.clockSec = Math.floor(Date.now() / 1000)
+      root.privacyDevices = m.d.devices || []
+      root.privacyAlert = root.privacyDevices.length > 0
+      root.unreadCount = m.d.unread || 0
+      root.bellColorToken = m.d.unread_color || "dim"
+    } else if (m.t === "enforced") {
+      root.onEnforced(m.d.killed || [])
+    }
+    if (appLoader.item && appLoader.item.open) appLoader.item.onEngine(m.t, m.d)
+  }
+  onCardOpenChanged: root.send(root.cardOpen ? "card 1" : "card 0")
 
   IpcHandler {
     target: "davedes.omcontrol"
@@ -215,6 +269,8 @@ BarWidget {
     function toggle(): void { root.toggle() }
     // Open (or close) the bar context menu. Same path as right-clicking the
     // widget, exposed so a keybinding or script can reach it.
+    // The small card that a click on the bar opens.
+    function card(): void { root.cardOpen = !root.cardOpen }
     function menu(): void { root.menuOpen = !root.menuOpen }
     function openMenu(): void { root.menuOpen = true }
     function closeMenu(): void { root.menuOpen = false }
@@ -234,6 +290,7 @@ BarWidget {
         appWindow: appLoader.item ? appLoader.item.open === true : false,
         activeTab: appLoader.item ? appLoader.item.activeTab : 0,
         menu: root.menuOpen,
+        card: root.cardOpen,
         barStats: root.barStats || [],
         barStatMode: root.barStatMode || "name"
       })
@@ -299,51 +356,6 @@ BarWidget {
   }
 
   Process {
-    id: collectProc
-    clearEnvironment: true
-    environment: root.trustedEnv
-    command: ["/usr/bin/timeout", "-k", "2", "10", "/bin/sh", root.runnerPath, "/bin/sh",
-              Qt.resolvedUrl("backend/collect.sh").toString().replace("file://", "")]
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        var data = Model.parseCollect(root.capText(text))
-        if (data) {
-          root.lastData = data
-          root.lastError = ""
-          root.setPrivacyAlert()
-        } else {
-          root.lastError = "parse error"
-        }
-      }
-    }
-  }
-
-  Process {
-    id: enforceProc
-    clearEnvironment: true
-    environment: root.trustedEnv
-    command: ["/usr/bin/timeout", "-k", "2", "8", "/bin/sh", root.runnerPath, "/bin/sh",
-              Qt.resolvedUrl("backend/enforce.sh").toString().replace("file://", "")]
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: root.onEnforce(root.capText(text))
-    }
-  }
-
-  Process {
-    id: privacyProc
-    clearEnvironment: true
-    environment: root.trustedEnv
-    command: ["/usr/bin/timeout", "-k", "2", "8", "/bin/sh", root.runnerPath, "/bin/sh",
-              Qt.resolvedUrl("backend/privacy.sh").toString().replace("file://", "")]
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: root.onPrivacy(root.capText(text))
-    }
-  }
-
-  Process {
     id: barStatsLoadProc
     clearEnvironment: true
     environment: root.trustedEnv
@@ -355,6 +367,8 @@ BarWidget {
         try {
           var parsed = JSON.parse(root.capText(text))
           if (parsed && parsed.barShowBell !== undefined) root.barShowBell = parsed.barShowBell === true
+          root.barClick = parsed && parsed.barClick === "window" ? "window" : "card"
+          root.savedPrefs = parsed && !Array.isArray(parsed) ? parsed : {}
           if (Array.isArray(parsed)) {
             root.barStats = parsed
           } else if (parsed && parsed.stats) {
@@ -366,8 +380,27 @@ BarWidget {
     }
   }
 
+  // Settings chosen in the window (on any screen) arrive through the file.
+  property var savedPrefs: ({})
+  FileView {
+    path: root.barStatsPath
+    watchChanges: true
+    printErrors: false
+    onFileChanged: { reload(); barStatsLoadProc.running = true }
+  }
+  Connections {
+    target: appLoader.item
+    ignoreUnknownSignals: true
+    function onBarPrefsSaved() { barStatsLoadProc.running = true }
+  }
+
   function saveBarPrefs() {
-    var payload = JSON.stringify({ stats: root.barStats, mode: root.barStatMode, barShowBell: root.barShowBell })
+    var all = {}
+    for (var k in root.savedPrefs) all[k] = root.savedPrefs[k]
+    all.stats = root.barStats
+    all.mode = root.barStatMode
+    all.barShowBell = root.barShowBell
+    var payload = JSON.stringify(all)
     barStatsSaveProc.command = ["/usr/bin/timeout", "-k", "2", "5", "/bin/sh", root.runnerPath, "/usr/bin/python3",
                                 root.prefsPath, "write"]
     barStatsSaveProc.pending = payload
@@ -403,73 +436,11 @@ BarWidget {
     }
   }
 
-  function setPrivacyAlert() {
-    root.privacyAlert = root.privacyDevices && root.privacyDevices.length > 0
-  }
-
-  function onPrivacy(text) {
-    var parsed = Model.parsePrivacy(text)
-    root.setPrivacyAlertFrom(parsed.devices)
-    root.privacyEvents = parsed.events
-  }
-
-  function setPrivacyAlertFrom(devices) {
-    root.privacyAlert = devices && devices.length > 0
-    root.privacyDevices = devices || []
-  }
-
-  Process {
-    id: unreadProc
-    clearEnvironment: true
-    environment: root.trustedEnv
-    command: ["/usr/bin/timeout", "-k", "2", "8", "/bin/sh", root.runnerPath, "/bin/sh",
-              Qt.resolvedUrl("backend/unread.sh").toString().replace("file://", "")]
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        try {
-          var d = JSON.parse(root.capText(text))
-          root.unreadCount = d && d.count ? Number(d.count) : 0
-          root.bellColorToken = d && d.color ? String(d.color) : "dim"
-        } catch (e) {
-          root.unreadCount = 0
-          root.bellColorToken = "dim"
-        }
-      }
-    }
-  }
-
-  // Disable rules are kill-on-launch: re-check them every 15s even when the
-  // optional omcontrol systemd service is not installed.
   Timer {
-    id: enforceTimer
-    interval: 15000
+    interval: 5000
     running: true
     repeat: true
-    onTriggered: if (!enforceProc.running) enforceProc.running = true
-  }
-
-  Timer {
-    id: clockTimer
-    interval: 1000
-    running: true
-    repeat: true
-    triggeredOnStart: true
     onTriggered: root.clockSec = Math.floor(Date.now() / 1000)
-  }
-
-  Timer {
-    interval: root.pollMs
-    running: true
-    repeat: true
-    triggeredOnStart: true
-    onTriggered: {
-      root.recomputePoll()
-      if (!collectProc.running) root.refresh()
-      if (!privacyProc.running) privacyProc.running = true
-      if (!barStatsLoadProc.running) barStatsLoadProc.running = true
-      if (root.barShowBell && !unreadProc.running) unreadProc.running = true
-    }
   }
 
   visible: ready
@@ -546,14 +517,22 @@ BarWidget {
       if (root.stale) tip += "\n⚠ No fresh data (" + root.sampleAge + "s ago)"
       if (root.privacyAlert) tip += "\n⚠ Privacy alert active"
       if (root.alert) tip += "\n⚠ " + Model.alertReason(d)
-      tip += "\n\nLeft: window • Middle: refresh • Right: menu"
+      tip += "\n\nLeft: " + (root.barClick === "window" ? "window" : "quick view") + " • Middle: full window • Right: menu"
       return tip
     }
     onPressed: function(b) {
-      if (b === Qt.LeftButton) root.toggle()
-      else if (b === Qt.MiddleButton) root.refresh()
+      if (b === Qt.LeftButton && root.barClick === "card") root.cardOpen = !root.cardOpen
+      else if (b === Qt.LeftButton || b === Qt.MiddleButton) { root.cardOpen = false; root.toggle() }
       else if (b === Qt.RightButton) root.menuOpen = !root.menuOpen
     }
+  }
+
+  QuickCard {
+    widget: root
+    anchorItem: button
+    bar: root.bar
+    owner: root
+    open: root.cardOpen
   }
 
   // ---- Right-click context menu
@@ -591,8 +570,8 @@ BarWidget {
         Rectangle {
           anchors.fill: parent
           radius: 12
-          color: itemHover.containsMouse ? Qt.darker(root.barFg, 1.3) : "transparent"
-          opacity: itemHover.containsMouse ? 0.3 : 0
+          color: itemHover.containsMouse ? root.barFg : "transparent"
+          opacity: itemHover.containsMouse ? 0.12 : 0
         }
 
         Row {
@@ -631,7 +610,8 @@ BarWidget {
 
       Text {
         text: "OmaControl"
-        color: Qt.darker(root.barFg, 1.4)
+        color: root.barFg
+        opacity: 0.65
         font.family: root.barFontFamily
         font.pixelSize: Style.font.caption
         font.bold: true
@@ -641,11 +621,10 @@ BarWidget {
         topPadding: Style.space(2)
       }
 
-      MenuItem { glyph: "󰋗"; label: "Activity"; action: function() { root.appTab(0) } }
-      MenuItem { glyph: "󰦨"; label: "Apps"; action: function() { root.appTab(1) } }
-      MenuItem { glyph: "󰍬"; label: "Alerts"; action: function() { root.appTab(2) } }
-      MenuItem { glyph: "󰃶"; label: "Events"; action: function() { root.appTab(3) } }
-      MenuItem { glyph: "󰚠"; label: "Settings"; action: function() { root.appTab(4) } }
+      Repeater {
+        model: appLoader.item ? appLoader.item.tabs : []
+        delegate: MenuItem { glyph: modelData.icon; label: root.tr("tab." + modelData.key); action: function() { root.appTab(modelData.id) } }
+      }
 
       Item { width: parent.width; height: Style.space(4) }
 

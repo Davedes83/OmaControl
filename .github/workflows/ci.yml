@@ -42,14 +42,13 @@ jobs:
           backend/app-stats.sh backend/bar-prefs.sh backend/bootstrap.sh
           backend/collect.sh backend/enforce.sh backend/event-context.sh
           backend/events.sh backend/focus-browser.sh backend/match-pids.sh
-          backend/privacy.sh
           backend/process-info.sh backend/procs-at.sh backend/run-capped.sh
-          backend/sample-json.sh backend/schema.sh backend/unit-state.sh
-          backend/unread.sh omcontrol-poll.sh tests/lib.sh
+          backend/schema.sh backend/unit-state.sh
+          omcontrol-poll.sh tests/lib.sh
           tests/schema-tests.sh tests/collector-tests.sh tests/prefs-tests.sh
           tests/alert-prefs-tests.sh
           tests/enforce-tests.sh tests/gpu-tests.sh tests/run-tests.sh
-          tests/regression-tests.sh
+          tests/regression-tests.sh tests/engine-tests.sh
 
       # omcontrol is authored as a bash-only CLI (#!/usr/bin/bash).
       - name: shellcheck (bash CLI)
@@ -64,14 +63,13 @@ jobs:
           backend/app-stats.sh backend/bar-prefs.sh backend/bootstrap.sh
           backend/collect.sh backend/enforce.sh backend/event-context.sh
           backend/events.sh backend/focus-browser.sh backend/match-pids.sh
-          backend/privacy.sh
           backend/process-info.sh backend/procs-at.sh backend/run-capped.sh
-          backend/sample-json.sh backend/schema.sh backend/unit-state.sh
-          backend/unread.sh omcontrol-poll.sh tests/lib.sh
+          backend/schema.sh backend/unit-state.sh
+          omcontrol-poll.sh tests/lib.sh
           tests/schema-tests.sh tests/collector-tests.sh tests/prefs-tests.sh
           tests/alert-prefs-tests.sh
           tests/enforce-tests.sh tests/gpu-tests.sh tests/run-tests.sh
-          tests/regression-tests.sh
+          tests/regression-tests.sh tests/engine-tests.sh
 
       - name: Python compileall
         run: python3 -m compileall -q backend && python3 -m py_compile backend/process-detail.sh tests/check-brackets.py
@@ -80,7 +78,10 @@ jobs:
         run: python3 -m json.tool manifest.json >/dev/null
 
       - name: QML/JS bracket balance
-        run: python3 tests/check-brackets.py BarWidget.qml AppWindow.qml Model.js
+        run: python3 tests/check-brackets.py BarWidget.qml AppWindow.qml Model.js ui/*.qml
+
+      - name: Translations
+        run: python3 tests/i18n-check.py
 
       # Informational only: qmllint needs the Quickshell module tree that the
       # CI image lacks, so module-resolution warnings are expected. The

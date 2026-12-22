@@ -11,7 +11,7 @@ SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 # Thresholds: a named profile (mild|medium|severe) sets all resource alert
 # limits; per-metric overrides in set-threshold win over the profile. The
 # same values drive the collector's hysteresis and the bar bell (via
-# sample-json.sh / collect.sh emitting the resolved thresholds).
+# the engine emitting the resolved thresholds).
 # Usage: alert-prefs.sh
 #   get | set <type> <toast|notify|none> | set-chart <type> <on|off>
 #   set-enabled <on|off> | set-threshold <metric> <value>
