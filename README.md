@@ -1,10 +1,14 @@
 <a href='https://ko-fi.com/O3N726LJT4' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi5.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
 
-<img width="1600" height="1120" alt="OmaControl preview" src="preview.png" />
+<img width="1600" height="1120" alt="Omasense: why is my PC slow? One click on your bar gives you the answer" src="preview.png" />
 
 Like the plugin? ♥️ it on the Omarchy Marketplace to help others find it.
 
-# OmaControl
+# Omasense
+
+**See what your computer is doing, and why it is slow.**
+
+> Omasense was called **OmaControl** until version 2.1. It is the same plugin: your settings, history and shortcuts carry over. The plugin ID (`davedes.omcontrol`) and the `omcontrol` command keep their old names, so nothing you set up breaks.
 
 An Omarchy shell plugin (Quickshell, Hyprland) that turns your top-bar icon into an advanced task manager — live system monitoring, per-app history, process control, and privacy alerts.
 
@@ -56,7 +60,7 @@ to the disk. The file is `~/.local/share/omcontrol/history.db`.
 
 **Quick view**, one click on the bar icon
 
-<img width="420" height="653" alt="Quick view: health sentence, main readings and busiest apps" src="docs/screenshots/quick-view.png" />
+<img width="420" height="618" alt="Quick view: health sentence, main readings and busiest apps" src="docs/screenshots/quick-view.png" />
 
 **Activity**
 
@@ -138,9 +142,9 @@ Verify: `systemctl --user status omcontrol-collect` and `omcontrol status`.
 Disable rules are kill-on-launch: the engine re-checks them at every reading (every
 few seconds), and the optional `omcontrol-collect` service keeps doing so while the bar is not
 running. Core desktop processes (Hyprland, quickshell, the interpreters
-OmaControl runs on, PipeWire, D-Bus, login/auth daemons — see
+Omasense runs on, PipeWire, D-Bus, login/auth daemons — see
 `backend/protected-names.txt`) can never be killed, suspended or disabled from
-OmaControl; old rules naming one of them are ignored and reported.
+Omasense; old rules naming one of them are ignored and reported.
 "Speed up" (raising priority) needs root and reports a failure event otherwise.
 
 The same actions are reachable over IPC, so they can be bound to a key:
@@ -183,7 +187,7 @@ tests/run-tests.sh bash --posix # bash in POSIX compatibility mode
 ```
 
 One regression check really opens `/dev/video0` to test camera detection. A
-running OmaControl would log that as genuine camera use, so the check is
+running Omasense would log that as genuine camera use, so the check is
 skipped unless you opt in:
 
 ```bash

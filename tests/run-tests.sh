@@ -1,5 +1,5 @@
 #!/bin/sh
-# OmaControl test runner — runs every suite under a chosen shell.
+# Omasense test runner — runs every suite under a chosen shell.
 #
 # Usage:
 #   tests/run-tests.sh [interpreter [flags]]

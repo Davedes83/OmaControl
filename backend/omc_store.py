@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""OmaControl long-term history.
+"""Omasense long-term history.
 
   metrics       raw samples, 7 days (existing table, shared with the CLI)
   metrics_min   one averaged row per minute, 90 days
@@ -65,6 +65,17 @@ class Store:
         self.con.execute("PRAGMA synchronous=NORMAL")
         self.con.executescript(DDL)
         self.raw = []
+        # The plugin was called OmaControl before 2.1: keep its own totals as one app.
+        with self.con:
+            self.con.execute(
+                """INSERT INTO app_hour(hour,app,cpu_s,mem_sum,minutes,io_kb,net_kb,batt_wh)
+                   SELECT hour,'Omasense',cpu_s,mem_sum,minutes,io_kb,net_kb,batt_wh
+                     FROM app_hour WHERE app='OmaControl'
+                   ON CONFLICT(hour,app) DO UPDATE SET cpu_s=cpu_s+excluded.cpu_s,
+                     mem_sum=mem_sum+excluded.mem_sum, minutes=minutes+excluded.minutes,
+                     io_kb=io_kb+excluded.io_kb, net_kb=net_kb+excluded.net_kb,
+                     batt_wh=batt_wh+excluded.batt_wh""")
+            self.con.execute("DELETE FROM app_hour WHERE app='OmaControl'")
         if self.get("min_backfill") != "1":
             self._backfill()
 

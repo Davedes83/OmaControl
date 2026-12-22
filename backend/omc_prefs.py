@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""OmaControl shared alert-prefs helpers (sensitivities + resource thresholds).
+"""Omasense shared alert-prefs helpers (sensitivities + resource thresholds).
 
 Single source of truth for alert semantics so alert-prefs.sh (editing),
 sql-ins.py (toast gating), engine.py (thresholds)

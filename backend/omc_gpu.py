@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""OmaControl GPU readers.
+"""Omasense GPU readers.
 
 NVIDIA is read through the driver's own library (libnvidia-ml, in-process, no
 nvidia-smi launches); nvidia-smi is only a fallback. AMD and Intel come from

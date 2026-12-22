@@ -1,4 +1,4 @@
-// Data parsing + formatting for OmaControl.
+// Data parsing + formatting for Omasense.
 // Pure JS so it stays testable; all input is shell script JSON output.
 
 .pragma library

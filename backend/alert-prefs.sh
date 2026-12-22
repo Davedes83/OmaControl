@@ -1,7 +1,7 @@
 #!/bin/sh
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$SELF_DIR/bootstrap.sh"
-# OmaControl alert preferences — per-event-type notification mode + chart
+# Omasense alert preferences — per-event-type notification mode + chart
 # markers + resource alert thresholds.
 # Modes: toast  = top-right desktop popup + bell badge
 #        notify = bell badge only

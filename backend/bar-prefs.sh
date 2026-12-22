@@ -1,7 +1,7 @@
 #!/bin/sh
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$SELF_DIR/bootstrap.sh"
-# OmaControl bar preferences. Usage: bar-prefs.sh set-show-bell <on|off>
+# Omasense bar preferences. Usage: bar-prefs.sh set-show-bell <on|off>
 # ALL writes go through the shared prefs.py store (flock + fsync + atomic
 # rename + schema validation) so bar and app-window writers can't race.
 DATA_DIR="${OMCONTROL_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/omcontrol}"

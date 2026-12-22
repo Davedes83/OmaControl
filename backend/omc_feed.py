@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""OmaControl window feed: app lists, alerts and events for the app window.
+"""Omasense window feed: app lists, alerts and events for the app window.
 
 The engine keeps the readings; this module adds what the window needs on top
 (publisher, permissions, disabled state) and works out the active alerts.
@@ -151,8 +151,8 @@ class Feed:
 
     def info(self, name, perms, disabled, kernel=False):
         if name == SELF_APP:
-            m = {"publisher": "This monitor", "verified": 1, "source": "omacontrol",
-                 "desc": "OmaControl's own background engine"}
+            m = {"publisher": "This monitor", "verified": 1, "source": "omasense",
+                 "desc": "Omasense's own background engine"}
         elif kernel:
             m = {"publisher": "Linux kernel", "verified": 1, "source": "kernel"}
         else:

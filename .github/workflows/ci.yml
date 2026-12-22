@@ -83,6 +83,9 @@ jobs:
       - name: Translations
         run: python3 tests/i18n-check.py
 
+      - name: Plugin ID unchanged
+        run: python3 tests/identity-check.py
+
       # Informational only: qmllint needs the Quickshell module tree that the
       # CI image lacks, so module-resolution warnings are expected. The
       # structural balance check above remains the blocking gate.

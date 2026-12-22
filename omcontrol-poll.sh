@@ -1,5 +1,5 @@
 #!/bin/sh
-# OmaControl background service: keeps the history filled even when the
+# Omasense background service: keeps the history filled even when the
 # Omarchy shell isn't running. Managed by the omcontrol-collect systemd
 # --user service. Only one engine runs at a time, so if the bar already
 # started one this waits and takes over when it ends.

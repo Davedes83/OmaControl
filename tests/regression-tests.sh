@@ -167,7 +167,7 @@ check_eq "enforce: quote-bearing app name stays valid JSON" "0" "$?"
 # runners have none, so this one check self-skips there.
 #
 # Opt-in only (OMCONTROL_TEST_CAMERA=1): it really opens /dev/video0, and a
-# running OmaControl sees that system-wide and logs genuine `evil"cam` camera
+# running Omasense sees that system-wide and logs genuine `evil"cam` camera
 # events into the user's own Events list on every local test run.
 if [ "${OMCONTROL_TEST_CAMERA:-}" = "1" ] && [ -c /dev/video0 ]; then
   mkdir -p "$T/priv"

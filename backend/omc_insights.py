@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""OmaControl insights: turns readings into plain sentences.
+"""Omasense insights: turns readings into plain sentences.
 
 Pure functions (no I/O), so every rule can be tested. Each insight carries a
 translation key with its arguments and the English text as a fallback.

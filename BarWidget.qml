@@ -159,8 +159,8 @@ BarWidget {
       killed++
       if (list[i].name && names.indexOf(list[i].name) < 0) names.push(list[i].name)
     }
-    if (manual) root.notify("OmaControl", "Enforced rules — " + killed + " process(es) matched", "normal")
-    else if (killed > 0 && root.leader) root.notify("OmaControl", "Blocked disabled app: " + names.join(", "), "normal")
+    if (manual) root.notify("Omasense", "Enforced rules — " + killed + " process(es) matched", "normal")
+    else if (killed > 0 && root.leader) root.notify("Omasense", "Blocked disabled app: " + names.join(", "), "normal")
   }
   // With one bar per screen only the first one speaks up.
   readonly property bool leader: !root.QsWindow.window || !root.QsWindow.window.screen
@@ -171,7 +171,7 @@ BarWidget {
   function notify(headline, body, urgency) {
     if (!root.bar || !root.bar.run) return
     var u = Util.shellQuote(urgency || root.alertUrgency)
-    var appName = Util.shellQuote("OmaControl")
+    var appName = Util.shellQuote("Omasense")
     var headlineQ = Util.shellQuote(headline)
     var bodyQ = body ? " " + Util.shellQuote(body) : ""
     root.bar.run("omarchy-notification-send --app-name " + appName + " -u " + u + " " + headlineQ + bodyQ)
@@ -507,9 +507,9 @@ BarWidget {
     active: root.alert || root.stale || (root.bellActive && !root.badgeShown)
     activeColor: (root.alert || root.stale) ? (root.bar && root.bar.urgent ? root.bar.urgent : Commons.Color.urgent) : root.bellColor
     tooltipText: {
-      if (!root.ready) return "OmaControl — loading..."
+      if (!root.ready) return "Omasense — loading..."
       var d = root.lastData || {}
-      var tip = "OmaControl\n"
+      var tip = "Omasense\n"
       tip += "CPU: " + Model.fmtPct(d.cpu_pct) + "  " + Model.fmtTemp(d.cpu_temp) + "\n"
       tip += "RAM: " + Model.fmtMem(d.mem_used_mb) + " / " + Model.fmtMem(d.mem_total_mb) + "\n"
       tip += "GPU: " + Model.fmtPct(d.gpu_pct) + "  " + Model.fmtTemp(d.gpu_temp) + "\n"
@@ -609,7 +609,7 @@ BarWidget {
       }
 
       Text {
-        text: "OmaControl"
+        text: "Omasense"
         color: root.barFg
         opacity: 0.65
         font.family: root.barFontFamily

@@ -1,10 +1,10 @@
-# OmaControl protected process names — one per line, matched case-insensitively
+# Omasense protected process names — one per line, matched case-insensitively
 # against both /proc/<pid>/comm and the resolved exe basename.
 #
 # Nothing on this list can be killed, suspended, deprioritized or disabled by
-# OmaControl (app-action.sh, enforce.sh, the CLI and the UI all check it).
+# Omasense (app-action.sh, enforce.sh, the CLI and the UI all check it).
 # Killing any of these either ends the desktop session, breaks the bar that
-# OmaControl itself runs in, or kills the interpreter OmaControl's own backend
+# Omasense itself runs in, or kills the interpreter Omasense's own backend
 # runs on. A disable rule for one of them would re-kill it after every login.
 #
 # Compositor / session
@@ -18,7 +18,7 @@ hypridle
 hyprlock
 hyprpolkitagent
 hyprsunset
-# Shell / bar that hosts OmaControl
+# Shell / bar that hosts Omasense
 quickshell
 qs
 .quickshell-wrapped
@@ -59,7 +59,7 @@ su
 sshd
 ssh-agent
 gpg-agent
-# OmaControl's own helper tools
+# Omasense's own helper tools
 timeout
 flock
 sqlite3

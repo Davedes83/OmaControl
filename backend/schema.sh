@@ -1,5 +1,5 @@
 #!/bin/sh
-# OmaControl schema helpers — versioned DDL plus idempotent repair for the
+# Omasense schema helpers — versioned DDL plus idempotent repair for the
 # plugin's SQLite history database.
 #
 # Sourced by backend/engine.py at startup (through /bin/sh) and by tests/schema-tests.sh. Nothing here performs filesystem or

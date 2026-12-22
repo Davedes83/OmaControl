@@ -1,7 +1,7 @@
 #!/bin/sh
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$SELF_DIR/bootstrap.sh"
-# OmaControl app-action — quick actions on a running app (by process name).
+# Omasense app-action — quick actions on a running app (by process name).
 # Usage: app-action.sh <action> <name>
 #   kill    -> SIGTERM all processes of this name (one-off)
 #   killall -> SIGKILL all processes of this name (one-off)

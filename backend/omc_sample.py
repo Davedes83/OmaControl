@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""OmaControl system sampler: reads /proc and /sys directly.
+"""Omasense system sampler: reads /proc and /sys directly.
 
 One Sampler lives for as long as the engine runs. Rates (CPU, disk, network)
 are the real change between two ticks, so nothing sleeps to measure and no
@@ -26,7 +26,7 @@ GENERIC_DIRS = {"/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/us
 # enough to call parent and child one app.
 RUNNERS = re.compile(r"^(python[\d.]*|node|bash|sh|dash|zsh|fish|perl|ruby|java|electron\d*"
                      r"|systemd|env|sudo|su|bwrap|busybox)$")
-SELF_APP = "OmaControl"
+SELF_APP = "Omasense"
 
 
 def slurp(path):

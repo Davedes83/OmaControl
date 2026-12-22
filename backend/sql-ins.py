@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""OmaControl parameterized SQL writer.
+"""Omasense parameterized SQL writer.
 
 Replaces hand-assembled `INSERT INTO events` / `INSERT INTO privacy_events`
 string concatenation across collect.sh / enforce.sh / app-action.sh /
@@ -106,7 +106,7 @@ def fire_toast(sens, body):
 
     try:
         subprocess.run(
-            ["notify-send", "-a", "OmaControl", TOAST_SUMMARY.get(sens, sens), body, "-u", "normal"],
+            ["notify-send", "-a", "Omasense", TOAST_SUMMARY.get(sens, sens), body, "-u", "normal"],
             check=False,
             timeout=5,
             stdout=subprocess.DEVNULL,

@@ -1,6 +1,6 @@
 #!/bin/sh
-# protected.sh — sourced helpers that stop OmaControl from acting on processes
-# the desktop session (or OmaControl itself) depends on. See protected-names.txt.
+# protected.sh — sourced helpers that stop Omasense from acting on processes
+# the desktop session (or Omasense itself) depends on. See protected-names.txt.
 #
 #   is_protected_name <name>   -> 0 if <name> is on the protected list
 #   filter_protected_pids      -> stdin pids, stdout only the pids that are safe

@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""OmaControl engine: the one background process behind the bar and the window.
+"""Omasense engine: the one background process behind the bar and the window.
 
 It samples the system, keeps the history and pushes updates over a private
 Unix socket, so nothing in the interface polls or launches helper scripts.

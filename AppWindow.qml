@@ -14,7 +14,7 @@ import qs.Ui
 import "Model.js" as Model
 import "ui"
 
-// OmaControl standalone app window (theme-aware). Shown via IPC openApp/closeApp.
+// Omasense standalone app window (theme-aware). Shown via IPC openApp/closeApp.
 //
 // Tabs: Activity (live metric pills, zoomable history graph with hover tooltip +
 // click-to-drill, mini range selector, process list with search + sparklines),
@@ -946,7 +946,7 @@ PanelWindow {
       case "system_resume": return "The computer woke up from sleep. The chart has a gap for the time it was asleep."
       case "system_update": return "Packages were updated. Compare the chart before and after if something behaves differently."
       default:
-        if (kind.indexOf("user_") === 0) return "A manual action (allow, disable or enable) taken from the OmaControl UI."
+        if (kind.indexOf("user_") === 0) return "A manual action (allow, disable or enable) taken from the Omasense UI."
         return (kind || "System event") + " was logged by the system monitor."
     }
   }
@@ -1047,7 +1047,7 @@ PanelWindow {
 
   function confirmedDisable(name) {
     if (root.isProtected(name)) {
-      root.notifyUser("OmaControl", name + " is a protected system process and can't be disabled.")
+      root.notifyUser("Omasense", name + " is a protected system process and can't be disabled.")
       return
     }
     // Disabling is persistent and cannot be undone by a restart — always
@@ -1130,17 +1130,17 @@ PanelWindow {
     var list = (root.sample && root.sample.protected) || []
     var n = String(name || "").toLowerCase()
     // The monitor lists itself; ending it from its own window makes no sense.
-    return n === "omacontrol" || (n !== "" && list.indexOf(n) >= 0)
+    return n === "omasense" || (n !== "" && list.indexOf(n) >= 0)
   }
   function notifyUser(headline, body) {
     if (!root.bar || !root.bar.run) return
-    root.bar.run("omarchy-notification-send --app-name 'OmaControl' -u normal "
+    root.bar.run("omarchy-notification-send --app-name 'Omasense' -u normal "
       + Util.shellQuote(headline) + (body ? " " + Util.shellQuote(body) : ""))
   }
 
   function appAction(action, name) {
     if (action !== "enable" && root.isProtected(name)) {
-      root.notifyUser("OmaControl", name + " is a protected system process and can't be "
+      root.notifyUser("Omasense", name + " is a protected system process and can't be "
         + (action === "disable" ? "disabled" : "changed") + " from here.")
       return
     }
@@ -1931,7 +1931,7 @@ PanelWindow {
           anchors.right: parent.right
           anchors.rightMargin: Style.space(18)
           anchors.verticalCenter: parent.verticalCenter
-          title: "OmaControl"
+          title: "Omasense"
           // Uppercased meta line (letterSpacing comes from PanelHero) carries the
           // rotating tagline, so the header reads with the same rhythm as the
           // first-party Omarchy panels.
@@ -3298,7 +3298,7 @@ PanelWindow {
             Text {
               width: parent.width
               wrapMode: Text.WordWrap
-              text: "Choose which stats appear in the OmaControl bar icon. Selection order matches the bar label order."
+              text: "Choose which stats appear in the Omasense bar icon. Selection order matches the bar label order."
               color: root.dim1
               font.family: root.contentFontFamily
               font.pixelSize: Style.font.caption
@@ -3646,7 +3646,7 @@ PanelWindow {
                 Text {
                   width: parent.width - Style.space(180)
                   elide: Text.ElideRight
-                  text: "Donate a coffee to support OmaControl"
+                  text: "Donate a coffee to support Omasense"
                   color: root.fg
                   font.family: root.contentFontFamily
                   font.pixelSize: Style.font.caption

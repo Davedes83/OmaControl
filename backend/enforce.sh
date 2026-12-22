@@ -1,7 +1,7 @@
 #!/bin/sh
 SELF_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 . "$SELF_DIR/bootstrap.sh"
-# OmaControl enforcement engine — reads rules.json and enforces persistent rules.
+# Omasense enforcement engine — reads rules.json and enforces persistent rules.
 # Usage: enforce.sh [--dry-run]
 #   kind=app,     action=disable -> kill any matching process (kill-on-launch)
 #   kind=service, action=disable -> systemctl --user mask the unit (persistent)
@@ -48,7 +48,7 @@ mask_unit() {
   systemctl --user mask "$1" >/dev/null 2>&1
   systemctl --user stop "$1" >/dev/null 2>&1
 }
-# The unit's state before OmaControl first masked it is kept in
+# The unit's state before Omasense first masked it is kept in
 # $MSTATE_DIR/<unit>; unmasking only starts the unit again if it was running
 # then, so a rule removal never starts something that was stopped before.
 unmask_unit() {
@@ -82,7 +82,7 @@ log_block() {
   pid="$1"
   name="$2"
   pattern="$3"
-  printf 'event\t%s\tpublisher_block\t%s\tOmaControl\tBlocked forbidden app: %s (%s)\t0\n' \
+  printf 'event\t%s\tpublisher_block\t%s\tOmasense\tBlocked forbidden app: %s (%s)\t0\n' \
     "$NOW" "$name" "$name" "$pattern" >>"$LFILE"
 }
 

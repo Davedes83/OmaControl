@@ -1,5 +1,5 @@
 #!/bin/sh
-# OmaControl secure-execution bootstrap.
+# Omasense secure-execution bootstrap.
 #
 # Sourced immediately after a script's shebang (or by the python entrypoints'
 # spawning process). It normalizes the environment so that no collector can be

@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""OmaControl shared preference store.
+"""Omasense shared preference store.
 
 flock-serialized, schema-validated, fsync'd atomic read/write of the bar-stats
 preference file shared by the bar widget and the app window. Both components

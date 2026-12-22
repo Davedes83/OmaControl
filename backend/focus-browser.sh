@@ -1,5 +1,5 @@
 #!/bin/sh
-# OmaControl web-search focus helper.
+# Omasense web-search focus helper.
 #
 # Called right after a Web Search chip opens a Google query via
 # Qt.openUrlExternally(). On Hyprland the freshly opened tab is created without

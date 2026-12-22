@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
   "id": "davedes.omcontrol",
-  "name": "OmaControl",
-  "version": "2.0.0",
+  "name": "Omasense",
+  "version": "2.1.0",
   "author": "davedes",
   "license": "MIT",
-  "description": "Shows what your computer is doing and why it is slow: quick view from the bar, 30 days of history, hardware details, process control and privacy alerts",
+  "description": "Shows what your computer is doing and why it is slow: quick view from the bar, 30 days of history, hardware details, process control and privacy alerts (formerly OmaControl)",
   "kinds": ["bar-widget"],
   "entryPoints": {
     "barWidget": "BarWidget.qml"
   },
   "barWidget": {
-    "displayName": "OmaControl",
+    "displayName": "Omasense",
     "description": "System monitor with resource history, process control, and privacy alerts",
     "category": "System",
     "allowMultiple": false,

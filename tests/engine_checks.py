@@ -74,7 +74,7 @@ def grouping():
     # A child of the engine is the monitor's own cost.
     add(os.getpid(), 1, "python3", "/usr/bin/python3")
     add(900009, os.getpid(), "ss", "/usr/bin/ss")
-    assert s._app_of(s.procs[900009], 0) == "OmaControl"
+    assert s._app_of(s.procs[900009], 0) == "Omasense"
     # A parent loop (pid reuse) must not hang.
     add(900010, 900011, "a", "/x/a")
     add(900011, 900010, "a", "/x/a")
@@ -164,6 +164,16 @@ def store():
     use = {"app": "x'); DROP TABLE metrics;--", "cpu_s": 30, "mem_mb": 100, "io_kb": 1, "net_kb": 1, "batt_wh": 0.1}
     s.add_minute(row, [], [use])
     s.add_minute(dict(row, ts=row["ts"] - 60), [], [use])
+    # Totals saved under the plugin's old name join the new one, once.
+    s.con.executemany("INSERT INTO app_hour (hour,app,cpu_s,minutes) VALUES (?,?,?,1)",
+                      [(1, "OmaControl", 2), (1, "Omasense", 3), (2, "OmaControl", 5)])
+    s.con.commit()
+    for _ in range(2):
+        Store(db).con.close()
+    own = s.con.execute("SELECT hour,app,cpu_s,minutes FROM app_hour WHERE hour<3 ORDER BY hour").fetchall()
+    assert own == [(1, "Omasense", 5, 2), (2, "Omasense", 5, 1)], own
+    s.con.execute("DELETE FROM app_hour WHERE hour<3")
+    s.con.commit()
     r = s.report(now + 60)
     assert r["cpu"][0]["app"] == use["app"] and r["cpu"][0]["share"] == 100, r["cpu"]
     for back in (7, 14, 21):

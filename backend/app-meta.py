@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""OmaControl app metadata resolver — for each "pid name" line on stdin, fill in
+"""Omasense app metadata resolver — for each "pid name" line on stdin, fill in
 the app_meta table (publisher, package, verified, description) using the
 system package manager (pacman, dpkg or rpm) / flatpak, caching results so
 resolution only happens once per app ever.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Shared helpers + TAP-ish assertions for the OmaControl test suites.
+# Shared helpers + TAP-ish assertions for the Omasense test suites.
 # Sourced by tests/*-tests.sh. POSIX-only so the suites run under dash,
 # bash, and bash --posix identically.
 
